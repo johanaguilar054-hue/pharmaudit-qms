@@ -4716,29 +4716,90 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
           return;
         }
 
-        // --- LÓGICA PARA FIRMAR NCS ---
+        // --- LÓGICA PARA FIRMAR NCS (VALIDACIÓN ESTRICTA PART 11 + SUPABASE) ---
         if (String(targetId).startsWith('NC:')) {
           const ncId = targetId.split(':')[1];
           const nc = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
           if (!nc) { alert("⛔ No Conformidad no encontrada."); return; }
 
+          const significadosPermitidosNC = ['Creación / Edición', 'Revisión Técnica', 'Aprobación'];
+          if (!significadosPermitidosNC.includes(significado)) {
+            alert(`⛔ Control 21 CFR Part 11: El significado "${significado}" no es válido para No Conformidades.`);
+            return;
+          }
+
           const verifNC = await window.verificarCredencialGxP(email, pass);
           if (!verifNC.ok) { alert(`⛔ ${verifNC.motivo}`); return; }
           const usr = verifNC.user;
 
-          if (!nc.firmas || typeof nc.firmas !== 'object') {
-            nc.firmas = { elaborado: null, revisado: null, aprobado: null };
-          }
-
           const rolesUsr = usr.rolesIds || [];
           const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
+          const correoFirmante = (usr.correo || '').trim().toLowerCase();
 
           if (!window.usuarioPuedeVerNC(nc, usr)) {
             alert("⛔ Control GxP: Acceso Denegado. Su perfil no pertenece a QA ni al área origen de esta No Conformidad.");
             return;
           }
 
+          if (!nc.firmas || typeof nc.firmas !== 'object') {
+            nc.firmas = { elaborado: null, revisado: null, aprobado: null };
+          }
+
+          // Reconciliación obligatoria contra el estado real en Supabase antes de escribir
+          if (window.esUUID(nc.id)) {
+            try {
+              const [resDbNc, resDbFirmas] = await Promise.all([
+                fetch(`${SUPABASE_URL}/rest/v1/desviaciones?id=eq.${nc.id}&select=id,estado,metadata_gxp`, { method: 'GET', headers: HEADERS }),
+                fetch(`${SUPABASE_URL}/rest/v1/firmas_electronicas?tabla_referencia=eq.no_conformidades&registro_id=eq.${nc.id}&select=significado_firma,usuario_nombre`, { method: 'GET', headers: HEADERS })
+              ]);
+
+              if (!resDbNc.ok || !resDbFirmas.ok) {
+                alert("⛔ Control 21 CFR Part 11: No fue posible verificar la integridad de firmas en Supabase. Operación abortada.");
+                return;
+              }
+
+              const rowsDbNc = await resDbNc.json();
+              const rowsDbFirmas = await resDbFirmas.json();
+
+              if (Array.isArray(rowsDbNc) && rowsDbNc[0]) {
+                const dbRow = rowsDbNc[0];
+                if (dbRow.estado) nc.estado = dbRow.estado;
+                const dbFirmasMeta = (dbRow.metadata_gxp && typeof dbRow.metadata_gxp.firmas === 'object') ? dbRow.metadata_gxp.firmas : {};
+                nc.firmas.elaborado = dbFirmasMeta.elaborado || nc.firmas.elaborado || null;
+                nc.firmas.revisado = dbFirmasMeta.revisado || nc.firmas.revisado || null;
+                nc.firmas.aprobado = dbFirmasMeta.aprobado || nc.firmas.aprobado || null;
+              }
+
+              if (Array.isArray(rowsDbFirmas)) {
+                rowsDbFirmas.forEach(f => {
+                  const sig = String(f.significado_firma || '').trim();
+                  const firmanteDb = String(f.usuario_nombre || '').trim();
+                  if (sig === 'Creación / Edición' && !nc.firmas.elaborado) nc.firmas.elaborado = firmanteDb;
+                  if (sig === 'Revisión Técnica' && !nc.firmas.revisado) nc.firmas.revisado = firmanteDb;
+                  if (sig === 'Aprobación' && !nc.firmas.aprobado) nc.firmas.aprobado = firmanteDb;
+                });
+              }
+            } catch (errSync) {
+              alert(`⛔ Error de red validando firmas Part 11 en Supabase: ${errSync.message}`);
+              return;
+            }
+          }
+
+          if (nc.estado === 'Cerrado Definitivo') {
+            alert("🔒 Control 21 CFR Part 11: Esta No Conformidad ya se encuentra Cerrada Definitivamente y es inmutable.");
+            return;
+          }
+
+          // Validación estricta de inmutabilidad, secuencia, estado, rol y segregación de funciones
           if (significado === 'Creación / Edición') {
+            if (nc.firmas.elaborado) {
+              alert(`🔒 Inmutabilidad Part 11: La elaboración ya fue firmada por ${nc.firmas.elaborado}. No se permite sobrescribir firmas.`);
+              return;
+            }
+            if (nc.estado !== 'Borrador') {
+              alert(`⛔ Control 21 CFR Part 11: La firma de 'Creación / Edición' solo procede en estado Borrador (actual: ${nc.estado}).`);
+              return;
+            }
             const esAutorOAsignado = isAdmin || rolesUsr.includes('rol_autor') || String(usr.empleadoId) === String(nc.responsableId);
             if (!esAutorOAsignado) {
               alert("⛔ Control GxP: No tienes el rol de 'Creador / Autor' ni eres el responsable asignado para firmar la elaboración.");
@@ -4747,27 +4808,55 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
             nc.firmas.elaborado = usr.correo;
           } else if (significado === 'Revisión Técnica') {
             if (!nc.firmas.elaborado) {
-              alert("⛔ Control GxP: La NC debe tener primero la firma de 'Creación / Edición' antes de realizar la Revisión Técnica.");
+              alert("⛔ Control 21 CFR Part 11: Se requiere primero la firma de 'Creación / Edición' antes de realizar la Revisión Técnica.");
+              return;
+            }
+            if (nc.firmas.revisado) {
+              alert(`🔒 Inmutabilidad Part 11: La Revisión Técnica ya fue firmada por ${nc.firmas.revisado}.`);
+              return;
+            }
+            if (nc.estado === 'Borrador') {
+              alert("⛔ Control 21 CFR Part 11: Debe avanzar el estado de la NC a 'En Análisis' antes de aplicar la Revisión Técnica.");
               return;
             }
             if (!isAdmin && !rolesUsr.includes('rol_revisor')) {
               alert("⛔ Control GxP: No tienes el rol de 'Revisor Técnico' asignado para firmar esta No Conformidad.");
               return;
             }
+            if (!isAdmin && correoFirmante && String(nc.firmas.elaborado).toLowerCase().includes(correoFirmante)) {
+              alert("⛔ Segregación de Funciones (21 CFR Part 11): El usuario que firmó la elaboración no puede realizar la Revisión Técnica.");
+              return;
+            }
             nc.firmas.revisado = usr.correo;
-          } else if (significado === 'Aprobación' || significado === 'Autorización Final de Versión Vigente') {
+          } else if (significado === 'Aprobación') {
             if (!nc.firmas.elaborado || !nc.firmas.revisado) {
-              alert("⛔ Control GxP: Se requieren las firmas previas de 'Creación / Edición' y 'Revisión Técnica' antes de Aprobar.");
+              alert("⛔ Control 21 CFR Part 11: Se requieren las firmas previas de 'Creación / Edición' y 'Revisión Técnica' antes de Aprobar.");
+              return;
+            }
+            if (nc.firmas.aprobado) {
+              alert(`🔒 Inmutabilidad Part 11: La Aprobación final ya fue firmada por ${nc.firmas.aprobado}.`);
+              return;
+            }
+            const estadosValidosAprob = ['Cerrado Operativo', 'En Evaluación de Efectividad'];
+            if (!estadosValidosAprob.includes(nc.estado)) {
+              alert(`⛔ Control 21 CFR Part 11: La Aprobación requiere estado 'Cerrado Operativo' o 'En Evaluación de Efectividad' (actual: ${nc.estado}).`);
               return;
             }
             if (!isAdmin && !rolesUsr.includes('rol_aprobador')) {
               alert("⛔ Control GxP: No tienes el rol de 'Aprobador Final' asignado para aprobar esta No Conformidad.");
               return;
             }
+            if (!isAdmin && correoFirmante && (
+              String(nc.firmas.elaborado).toLowerCase().includes(correoFirmante) ||
+              String(nc.firmas.revisado).toLowerCase().includes(correoFirmante)
+            )) {
+              alert("⛔ Segregación de Funciones (21 CFR Part 11): El aprobador final debe ser distinto de quienes elaboraron y revisaron la NC.");
+              return;
+            }
             nc.firmas.aprobado = usr.correo;
           }
 
-          await window.registrarFirmaPart11EnSupabase({
+          const firmaGuardada = await window.registrarFirmaPart11EnSupabase({
             tabla: 'no_conformidades',
             registroId: nc.id,
             referenciaTexto: nc.consecutivo,
@@ -4776,7 +4865,14 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
             justificacion: `${(nc.descripcion || '').substring(0, 140)} (Estado: ${nc.estado})`
           });
 
-          await window.upsertNCEnSupabase(nc);
+          if (!firmaGuardada) {
+            alert("⚠️ Supabase rechazó el registro inmutable en firmas_electronicas. Revise la conexión y vuelva a intentar.");
+            return;
+          }
+
+          const ncGuardada = await window.upsertNCEnSupabase(nc);
+          if (!ncGuardada) return;
+
           await window.saveData(true);
           window.renderNCs();
           window.toggleModal('modalFirmaPart11', false);
@@ -5275,7 +5371,12 @@ window.renderNCs = function() {
   const filtro = (document.getElementById('filtroNCInput')?.value || '').toLowerCase();
   const estadoFiltro = document.getElementById('filtroNCEstado')?.value || '';
 
-  const visibles = (window.cachedNCs || []).filter(nc => window.usuarioPuedeVerNC(nc, window.activeGxpUser));
+  const usr = window.activeGxpUser;
+  const rolesUsr = usr?.rolesIds || [];
+  const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
+  const correoActivo = (usr?.correo || '').trim().toLowerCase();
+
+  const visibles = (window.cachedNCs || []).filter(nc => window.usuarioPuedeVerNC(nc, usr));
 
   const filtered = visibles.filter(nc => {
     const matchFiltro = (nc.consecutivo || '').toLowerCase().includes(filtro) || (nc.descripcion || '').toLowerCase().includes(filtro);
@@ -5298,9 +5399,66 @@ window.renderNCs = function() {
     else if (nc.estado === 'En Ejecución') colorEstado = 'bg-amber-100 text-amber-700';
 
     const firmas = nc.firmas || {};
-    const fElab = firmas.elaborado ? '<span class="text-emerald-600" title="Elaborado">✅</span>' : '<span class="text-slate-300">⬜</span>';
-    const fRev = firmas.revisado ? '<span class="text-emerald-600" title="Revisado">✅</span>' : '<span class="text-slate-300">⬜</span>';
-    const fApr = firmas.aprobado ? '<span class="text-emerald-600" title="Aprobado">✅</span>' : '<span class="text-slate-300">⬜</span>';
+    const fElab = firmas.elaborado ? `<span class="text-emerald-600" title="Elaborado por: ${firmas.elaborado}">✅</span>` : '<span class="text-slate-300" title="Elaboración pendiente">⬜</span>';
+    const fRev = firmas.revisado ? `<span class="text-emerald-600" title="Revisado por: ${firmas.revisado}">✅</span>` : '<span class="text-slate-300" title="Revisión Técnica pendiente">⬜</span>';
+    const fApr = firmas.aprobado ? `<span class="text-emerald-600" title="Aprobado por: ${firmas.aprobado}">✅</span>` : '<span class="text-slate-300" title="Aprobación final pendiente">⬜</span>';
+
+    // Evaluación de candado visual Part 11 por fase, estado, rol y segregación de funciones
+    let puedeFirmarAhora = false;
+    let motivoBloqueo = '';
+    let labelTooltipFirma = 'Firmar Part 11';
+
+    if (nc.estado === 'Cerrado Definitivo' || (firmas.elaborado && firmas.revisado && firmas.aprobado)) {
+      motivoBloqueo = 'Bloqueado: Todas las firmas Part 11 ya fueron completadas';
+    } else if (!firmas.elaborado) {
+      const esAutorOAsignado = isAdmin || rolesUsr.includes('rol_autor') || String(usr?.empleadoId) === String(nc.responsableId);
+      if (nc.estado !== 'Borrador') {
+        motivoBloqueo = `Bloqueado: Elaboración solo se firma en estado Borrador (actual: ${nc.estado})`;
+      } else if (!esAutorOAsignado) {
+        motivoBloqueo = 'Bloqueado: Requiere rol Creador/Autor o ser responsable asignado';
+      } else {
+        puedeFirmarAhora = true;
+        labelTooltipFirma = 'Firmar Part 11: Creación / Edición';
+      }
+    } else if (!firmas.revisado) {
+      const esRevisor = isAdmin || rolesUsr.includes('rol_revisor');
+      const mismoUsuarioSoD = !isAdmin && correoActivo && correoActivo === String(firmas.elaborado).trim().toLowerCase();
+      if (nc.estado === 'Borrador') {
+        motivoBloqueo = 'Bloqueado: Avance el estado (⏭️) a En Análisis antes de Revisión Técnica';
+      } else if (!esRevisor) {
+        motivoBloqueo = 'Bloqueado: Requiere rol Revisor Técnico';
+      } else if (mismoUsuarioSoD) {
+        motivoBloqueo = 'Bloqueado (SoD Part 11): El elaborador no puede revisar su propia NC';
+      } else {
+        puedeFirmarAhora = true;
+        labelTooltipFirma = 'Firmar Part 11: Revisión Técnica';
+      }
+    } else if (!firmas.aprobado) {
+      const esAprobador = isAdmin || rolesUsr.includes('rol_aprobador');
+      const estadosValidosAprob = ['Cerrado Operativo', 'En Evaluación de Efectividad'];
+      const mismoUsuarioSoD = !isAdmin && correoActivo && (
+        correoActivo === String(firmas.elaborado).trim().toLowerCase() ||
+        correoActivo === String(firmas.revisado).trim().toLowerCase()
+      );
+      if (!estadosValidosAprob.includes(nc.estado)) {
+        motivoBloqueo = `Bloqueado: La aprobación requiere estado Cerrado Operativo o En Evaluación de Efectividad (actual: ${nc.estado})`;
+      } else if (!esAprobador) {
+        motivoBloqueo = 'Bloqueado: Requiere rol Aprobador Final';
+      } else if (mismoUsuarioSoD) {
+        motivoBloqueo = 'Bloqueado (SoD Part 11): Quien elaboró o revisó no puede aprobar esta NC';
+      } else {
+        puedeFirmarAhora = true;
+        labelTooltipFirma = 'Firmar Part 11: Aprobación Final';
+      }
+    }
+
+    const btnFirmaHtml = puedeFirmarAhora
+      ? `<button onclick="window.abrirModalFirmaPart11NC('${nc.id}')" class="bg-cyan-100 text-cyan-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-cyan-200 cursor-pointer" title="${labelTooltipFirma}">✍️</button>`
+      : `<button type="button" disabled class="bg-slate-100 text-slate-400 border border-slate-200 px-2 py-1 rounded text-[10px] font-bold cursor-not-allowed opacity-70" title="${motivoBloqueo}">🔒</button>`;
+
+    const btnAvanzarHtml = nc.estado === 'Cerrado Definitivo'
+      ? `<button type="button" disabled class="bg-slate-100 text-slate-300 px-2 py-1 rounded text-[10px] font-bold cursor-not-allowed" title="NC Cerrada Definitivamente">⏭️</button>`
+      : `<button onclick="window.avanzarEstadoNC('${nc.id}')" class="bg-slate-100 text-slate-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-slate-200 cursor-pointer" title="Avanzar Estado">⏭️</button>`;
 
     return `<tr class="hover:bg-slate-50 transition">
       <td class="p-2 border font-mono font-bold text-amber-700">${nc.consecutivo}</td>
@@ -5314,8 +5472,8 @@ window.renderNCs = function() {
         ${(nc.estado !== 'Cerrado Definitivo' && nc.estado !== 'Cerrado Operativo') ?
           `<button onclick="window.abrirModalEditarNC('${nc.id}')" class="bg-amber-100 text-amber-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-amber-200 cursor-pointer" title="Editar">✏️</button>`
           : ''}
-        <button onclick="window.abrirModalFirmaPart11NC('${nc.id}')" class="bg-cyan-100 text-cyan-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-cyan-200 cursor-pointer" title="Firmar Part 11">✍️</button>
-        <button onclick="window.avanzarEstadoNC('${nc.id}')" class="bg-slate-100 text-slate-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-slate-200 cursor-pointer" title="Avanzar Estado">⏭️</button>
+        ${btnFirmaHtml}
+        ${btnAvanzarHtml}
       </td>
     </tr>`;
   }).join('');
@@ -5934,20 +6092,96 @@ window.avanzarEstadoNC = async function(id) {
 };
 
 window.abrirModalFirmaPart11NC = function(id) {
-  const nc = window.cachedNCs.find(n => String(n.id) === String(id));
+  const nc = (window.cachedNCs || []).find(n => String(n.id) === String(id));
   if (!nc) return;
+
+  if (!window.usuarioPuedeVerNC(nc)) {
+    alert("⛔ Control GxP: Acceso denegado. No tiene permisos sobre esta No Conformidad.");
+    return;
+  }
+
   if (!nc.firmas || typeof nc.firmas !== 'object') {
     nc.firmas = { elaborado: null, revisado: null, aprobado: null };
   }
 
-  let siguienteSignificado = 'Creación / Edición';
-  if (nc.firmas.elaborado && !nc.firmas.revisado) siguienteSignificado = 'Revisión Técnica';
-  else if (nc.firmas.elaborado && nc.firmas.revisado && !nc.firmas.aprobado) siguienteSignificado = 'Aprobación';
+  if (nc.estado === 'Cerrado Definitivo' || (nc.firmas.elaborado && nc.firmas.revisado && nc.firmas.aprobado)) {
+    alert("🔒 Control 21 CFR Part 11: Esta No Conformidad ya cuenta con todas las firmas requeridas y se encuentra cerrada.");
+    return;
+  }
+
+  const usr = window.activeGxpUser;
+  const rolesUsr = usr?.rolesIds || [];
+  const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
+  const correoActivo = (usr?.correo || '').trim().toLowerCase();
+
+  let siguienteSignificado = '';
+
+  if (!nc.firmas.elaborado) {
+    if (nc.estado !== 'Borrador') {
+      alert(`⛔ Control 21 CFR Part 11: La firma de 'Creación / Edición' solo puede aplicarse en estado Borrador (estado actual: ${nc.estado}).`);
+      return;
+    }
+    const esAutorOAsignado = isAdmin || rolesUsr.includes('rol_autor') || String(usr?.empleadoId) === String(nc.responsableId);
+    if (!esAutorOAsignado) {
+      alert("⛔ Control GxP: Solo un usuario con rol 'Creador / Autor' o el responsable asignado puede firmar la elaboración.");
+      return;
+    }
+    siguienteSignificado = 'Creación / Edición';
+  } else if (!nc.firmas.revisado) {
+    if (nc.estado === 'Borrador') {
+      alert("⛔ Control 21 CFR Part 11: Debe avanzar el estado de la NC (⏭️) a 'En Análisis' antes de aplicar la Revisión Técnica.");
+      return;
+    }
+    if (!isAdmin && !rolesUsr.includes('rol_revisor')) {
+      alert("⛔ Control GxP: No dispone del rol 'Revisor Técnico' requerido para esta fase.");
+      return;
+    }
+    if (!isAdmin && correoActivo === String(nc.firmas.elaborado).trim().toLowerCase()) {
+      alert("⛔ Segregación de Funciones (21 CFR Part 11): Quien firmó la elaboración no puede realizar la Revisión Técnica.");
+      return;
+    }
+    siguienteSignificado = 'Revisión Técnica';
+  } else if (!nc.firmas.aprobado) {
+    const estadosValidosAprob = ['Cerrado Operativo', 'En Evaluación de Efectividad'];
+    if (!estadosValidosAprob.includes(nc.estado)) {
+      alert(`⛔ Control 21 CFR Part 11: La 'Aprobación' final requiere que la NC esté en 'Cerrado Operativo' o 'En Evaluación de Efectividad' (actual: ${nc.estado}).`);
+      return;
+    }
+    if (!isAdmin && !rolesUsr.includes('rol_aprobador')) {
+      alert("⛔ Control GxP: No dispone del rol 'Aprobador Final' requerido para cerrar esta NC.");
+      return;
+    }
+    if (!isAdmin && (
+      correoActivo === String(nc.firmas.elaborado).trim().toLowerCase() ||
+      correoActivo === String(nc.firmas.revisado).trim().toLowerCase()
+    )) {
+      alert("⛔ Segregación de Funciones (21 CFR Part 11): El aprobador final debe ser independiente de quien elaboró y revisó la NC.");
+      return;
+    }
+    siguienteSignificado = 'Aprobación';
+  }
 
   document.getElementById('firmaDocId').value = `NC:${id}`;
-  document.getElementById('firmaUserEmail').value = window.activeGxpUser.correo;
+  document.getElementById('firmaUserEmail').value = usr.correo;
   document.getElementById('firmaUserPassword').value = '';
-  document.getElementById('firmaSignificado').value = siguienteSignificado;
+
+  const selSignificado = document.getElementById('firmaSignificado');
+  Array.from(selSignificado.options).forEach(opt => {
+    opt.disabled = (opt.value !== siguienteSignificado);
+  });
+  selSignificado.value = siguienteSignificado;
+
+  // Garantiza restaurar las opciones del select al cerrar el modal para no afectar Documentos
+  const modalEl = document.getElementById('modalFirmaPart11');
+  if (modalEl && !modalEl.dataset.ncSelectResetBound) {
+    modalEl.dataset.ncSelectResetBound = 'true';
+    const observer = new MutationObserver(() => {
+      if (!modalEl.classList.contains('active')) {
+        Array.from(selSignificado.options).forEach(opt => { opt.disabled = false; });
+      }
+    });
+    observer.observe(modalEl, { attributes: true, attributeFilter: ['class'] });
+  }
 
   window.toggleModal('modalFirmaPart11', true);
 };
