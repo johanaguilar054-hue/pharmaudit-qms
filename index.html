@@ -2270,7 +2270,7 @@
 
       window.upsertAreaEnSupabase = async function(areaObj) {
         try {
-          const code = String(areaObj.id || areaObj.codigo || `ar_${Date.now()}`).substring(0, 10);
+          const code = String(areaObj.id || areaObj.codigo || `ar_${Date.now()}`).substring(0, 30);
           const payload = {
             codigo: code,
             nombre: String(areaObj.nombre || 'Área GxP').substring(0, 100)
@@ -4556,23 +4556,26 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
       };
   
      window.abrirModalEditarDoc = function(docId) {
-        const doc = window.cachedDocs.find(x => x.id === docId);
-        if (!doc) return;
+        const doc = (window.cachedDocs || []).find(x => String(x.id) === String(docId));
+        if (!doc) {
+          alert("⚠️ No se encontró el documento en memoria. Intente sincronizar la nube.");
+          return;
+        }
 
-        document.getElementById('editMetaId').value = docId;
-        document.getElementById('editMetaTitle').value = doc.titulo;
-        document.getElementById('editMetaCode').value = doc.codigo;
-        document.getElementById('editMetaVer').value = doc.version;
+        document.getElementById('editMetaId').value = doc.id;
+        document.getElementById('editMetaTitle').value = doc.titulo || '';
+        document.getElementById('editMetaCode').value = doc.codigo || '';
+        document.getElementById('editMetaVer').value = doc.version || '1.0';
         document.getElementById('editMetaFile').value = '';
         document.getElementById('editMetaMotivo').value = '';
 
         const selProc = document.getElementById('editMetaProcesoSelect');
         if (selProc) {
-          selProc.innerHTML = window.cachedProcesos.map(p => {
-            const ar = window.cachedAreas.find(a => a.id === p.areaId);
+          selProc.innerHTML = (window.cachedProcesos || []).map(p => {
+            const ar = (window.cachedAreas || []).find(a => String(a.id) === String(p.areaId));
             return `<option value="${p.id}">${p.nombre} — (${ar ? ar.nombre : p.areaId})</option>`;
           }).join('');
-          if (doc.procesoId) selProc.value = doc.procesoId;
+          if (doc.procesoId) selProc.value = String(doc.procesoId);
           selProc.disabled = (doc.estado === 'VIGENTE');
         }
 
@@ -4590,7 +4593,7 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
 
       window.guardarEdicionMetaDoc = async function() {
         const docId = document.getElementById('editMetaId').value;
-        const doc = window.cachedDocs.find(x => x.id === docId);
+        const doc = (window.cachedDocs || []).find(x => String(x.id) === String(docId));
         if (!doc) {
           window.toggleModal('modalEditarDocMeta', false);
           return;
@@ -4613,7 +4616,7 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
           return;
         }
 
-        const procObj = window.cachedProcesos.find(p => p.id === nuevoProcesoId);
+        const procObj = (window.cachedProcesos || []).find(p => String(p.id) === String(nuevoProcesoId));
         const areaAnterior = doc.areaId;
         const faseAnterior = doc.fase;
 
@@ -4639,8 +4642,8 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
 
         if (doc.estado === 'PROCESO' && faseAnterior !== 'Elaboración') {
           doc.fase = 'Elaboración';
-          const nuevaAreaObj = window.cachedAreas.find(a => a.id === doc.areaId);
-          detalleAudit += ` | Área: ${areaAnterior} -> ${doc.areaId} (${nuevaAreaObj ? nuevaAreaObj.nombre : ''}). Flujo reiniciado a Elaboración (Part 11).`;
+          const nuevaAreaObj = (window.cachedAreas || []).find(a => String(a.id) === String(doc.areaId));
+          detalleAudit += ` | Área: ${areaAnterior || 'N/A'} -> ${doc.areaId} (${nuevaAreaObj ? nuevaAreaObj.nombre : ''}). Flujo reiniciado a Elaboración (Part 11).`;
         }
 
         window.registrarAuditTrail(window.activeGxpUser.correo, 'EDIT_DOC', detalleAudit, {
@@ -4649,7 +4652,7 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
           referencia: `${doc.codigo} v${doc.version}`
         });
 
-        await window.saveData();
+        await window.saveData(true);
         window.renderAllData();
         window.toggleModal('modalEditarDocMeta', false);
       };
@@ -4665,168 +4668,179 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
       };
   
       window.iniciarFirmaElectronica = function(docId) { 
-        const doc = window.cachedDocs.find(x => x.id === docId); 
-        if(!doc) return; 
-        document.getElementById('firmaDocId').value = docId; 
-        document.getElementById('firmaUserEmail').value = window.activeGxpUser.correo; 
+        const doc = (window.cachedDocs || []).find(x => String(x.id) === String(docId)); 
+        if (!doc) {
+          alert("⚠️ No se encontró el documento para firmar. Sincronice la nube e intente de nuevo.");
+          return;
+        }
+        document.getElementById('firmaDocId').value = doc.id; 
+        document.getElementById('firmaUserEmail').value = window.activeGxpUser ? window.activeGxpUser.correo : ''; 
         document.getElementById('firmaUserPassword').value = ''; 
-        document.getElementById('firmaSignificado').value = '';
+
+        const mapaSignificados = {
+          'Elaboración': 'Creación / Edición',
+          'Revisión': 'Revisión Técnica',
+          'Aprobación': 'Aprobación',
+          'Autorización Final': 'Autorización Final de Versión Vigente'
+        };
+        document.getElementById('firmaSignificado').value = mapaSignificados[doc.fase] || '';
         window.toggleModal('modalFirmaPart11', true); 
       };
   
-          window.procesarFirmaElectronica = async function() {
-      const doc = window.cachedDocs.find(x => x.id === document.getElementById('firmaDocId').value);
-      const email = document.getElementById('firmaUserEmail').value.trim();
-      const pass = document.getElementById('firmaUserPassword').value.trim();
-      const significado = document.getElementById('firmaSignificado').value;
+      window.procesarFirmaElectronica = async function() {
+        const targetId = document.getElementById('firmaDocId').value;
+        const email = document.getElementById('firmaUserEmail').value.trim();
+        const pass = document.getElementById('firmaUserPassword').value.trim();
+        const significado = document.getElementById('firmaSignificado').value;
 
-      if (!significado) { alert("⛔ Control GxP: Es obligatorio seleccionar la intención o el significado de la firma."); return; }
-
-      // --- LÓGICA PARA FIRMAR NCS (VALIDACIÓN ESTRICTA PART 11) ---
-      const targetId = document.getElementById('firmaDocId').value;
-
-      if (targetId.startsWith('NC:')) {
-        const ncId = targetId.split(':')[1];
-        const nc = window.cachedNCs.find(n => String(n.id) === String(ncId));
-        if (!nc) { alert("⛔ No Conformidad no encontrada."); return; }
-
-        const verifNC = await window.verificarCredencialGxP(email, pass);
-        if (!verifNC.ok) { alert(`⛔ ${verifNC.motivo}`); return; }
-        const usr = verifNC.user;
-
-        if (!nc.firmas || typeof nc.firmas !== 'object') {
-          nc.firmas = { elaborado: null, revisado: null, aprobado: null };
-        }
-
-        const rolesUsr = usr.rolesIds || [];
-        const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
-
-        if (!window.usuarioPuedeVerNC(nc, usr)) {
-          alert("⛔ Control GxP: Acceso Denegado. Su perfil no pertenece a QA ni al área origen de esta No Conformidad.");
+        if (!significado) {
+          alert("⛔ Control GxP: Es obligatorio seleccionar la intención o el significado de la firma.");
           return;
         }
 
-        if (significado === 'Creación / Edición') {
-          const esAutorOAsignado = isAdmin || rolesUsr.includes('rol_autor') || String(usr.empleadoId) === String(nc.responsableId);
-          if (!esAutorOAsignado) {
-            alert("⛔ Control GxP: No tienes el rol de 'Creador / Autor' ni eres el responsable asignado para firmar la elaboración.");
+        // --- LÓGICA PARA FIRMAR NCS ---
+        if (String(targetId).startsWith('NC:')) {
+          const ncId = targetId.split(':')[1];
+          const nc = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
+          if (!nc) { alert("⛔ No Conformidad no encontrada."); return; }
+
+          const verifNC = await window.verificarCredencialGxP(email, pass);
+          if (!verifNC.ok) { alert(`⛔ ${verifNC.motivo}`); return; }
+          const usr = verifNC.user;
+
+          if (!nc.firmas || typeof nc.firmas !== 'object') {
+            nc.firmas = { elaborado: null, revisado: null, aprobado: null };
+          }
+
+          const rolesUsr = usr.rolesIds || [];
+          const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
+
+          if (!window.usuarioPuedeVerNC(nc, usr)) {
+            alert("⛔ Control GxP: Acceso Denegado. Su perfil no pertenece a QA ni al área origen de esta No Conformidad.");
             return;
           }
-          nc.firmas.elaborado = usr.correo;
-        } else if (significado === 'Revisión Técnica') {
-          if (!nc.firmas.elaborado) {
-            alert("⛔ Control GxP: La NC debe tener primero la firma de 'Creación / Edición' antes de realizar la Revisión Técnica.");
-            return;
+
+          if (significado === 'Creación / Edición') {
+            const esAutorOAsignado = isAdmin || rolesUsr.includes('rol_autor') || String(usr.empleadoId) === String(nc.responsableId);
+            if (!esAutorOAsignado) {
+              alert("⛔ Control GxP: No tienes el rol de 'Creador / Autor' ni eres el responsable asignado para firmar la elaboración.");
+              return;
+            }
+            nc.firmas.elaborado = usr.correo;
+          } else if (significado === 'Revisión Técnica') {
+            if (!nc.firmas.elaborado) {
+              alert("⛔ Control GxP: La NC debe tener primero la firma de 'Creación / Edición' antes de realizar la Revisión Técnica.");
+              return;
+            }
+            if (!isAdmin && !rolesUsr.includes('rol_revisor')) {
+              alert("⛔ Control GxP: No tienes el rol de 'Revisor Técnico' asignado para firmar esta No Conformidad.");
+              return;
+            }
+            nc.firmas.revisado = usr.correo;
+          } else if (significado === 'Aprobación' || significado === 'Autorización Final de Versión Vigente') {
+            if (!nc.firmas.elaborado || !nc.firmas.revisado) {
+              alert("⛔ Control GxP: Se requieren las firmas previas de 'Creación / Edición' y 'Revisión Técnica' antes de Aprobar.");
+              return;
+            }
+            if (!isAdmin && !rolesUsr.includes('rol_aprobador')) {
+              alert("⛔ Control GxP: No tienes el rol de 'Aprobador Final' asignado para aprobar esta No Conformidad.");
+              return;
+            }
+            nc.firmas.aprobado = usr.correo;
           }
-          if (!isAdmin && !rolesUsr.includes('rol_revisor')) {
-            alert("⛔ Control GxP: No tienes el rol de 'Revisor Técnico' asignado para firmar esta No Conformidad.");
-            return;
+
+          await window.registrarFirmaPart11EnSupabase({
+            tabla: 'no_conformidades',
+            registroId: nc.id,
+            referenciaTexto: nc.consecutivo,
+            userObj: usr,
+            significado: significado,
+            justificacion: `${(nc.descripcion || '').substring(0, 140)} (Estado: ${nc.estado})`
+          });
+
+          await window.upsertNCEnSupabase(nc);
+          await window.saveData(true);
+          window.renderNCs();
+          window.toggleModal('modalFirmaPart11', false);
+          window.logAudit('FIRMA_NC', `NC ${nc.consecutivo} firmada por ${usr.correo} como ${significado}`);
+          return;
+        }
+
+        // --- LÓGICA PARA FIRMAR DOCUMENTOS ---
+        const doc = (window.cachedDocs || []).find(x => String(x.id) === String(targetId));
+        if (!doc) { alert("⛔ Documento no encontrado."); return; }
+
+        const verifDoc = await window.verificarCredencialGxP(email, pass);
+        if (!verifDoc.ok) { alert(`⛔ ${verifDoc.motivo}`); return; }
+        const user = verifDoc.user;
+        
+        const isAdmin = (user.rolesIds || []).includes('rol_admin') || window.esAdminMaster(user);
+        const isQA = user.areasAsignadas && user.areasAsignadas.includes('ar_qa');
+
+        // Solo valida área si el documento ya tiene un área asignada (no está en N/A)
+        if (!isAdmin && doc.areaId && doc.fase !== 'Autorización Final' && (!user.areasAsignadas || !user.areasAsignadas.includes(doc.areaId))) {
+          alert("⛔ Control GxP: Acceso Denegado. Su perfil no está autorizado para firmar documentos de esta área.");
+          return;
+        }
+
+        if (doc.fase === 'Elaboración') {
+          if (!user.rolesIds.includes('rol_autor') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Autor' asignado para firmar este documento."); return; }
+          if (significado !== 'Creación / Edición') { alert("⛔ Control GxP: El significado de la firma para esta fase debe ser 'Creación / Edición'."); return; }
+          doc.fase = 'Revisión';
+        } 
+        else if (doc.fase === 'Revisión') {
+          if (!user.rolesIds.includes('rol_revisor') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Revisor Técnico' asignado para firmar este documento."); return; }
+          if (significado !== 'Revisión Técnica') { alert("⛔ Control GxP: El significado de la firma debe ser 'Revisión Técnica'."); return; }
+          doc.fase = 'Aprobación';
+        } 
+        else if (doc.fase === 'Aprobación') {
+          if (!user.rolesIds.includes('rol_aprobador') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Aprobador Final' asignado para firmar este documento."); return; }
+          if (significado !== 'Aprobación') { alert("⛔ Control GxP: El significado de la firma debe ser 'Aprobación'."); return; }
+          doc.fase = 'Autorización Final';
+        }
+        else if (doc.fase === 'Autorización Final') {
+          if (!isQA && !isAdmin) { alert("⛔ Control GxP: Solo el área de Aseguramiento de Calidad (QA) puede dar la Autorización Final tras verificar la divulgación."); return; }
+          if (significado !== 'Autorización Final de Versión Vigente') { alert("⛔ Control GxP: El significado de la firma debe ser 'Autorización Final de Versión Vigente'."); return; }
+          doc.fase = 'Aprobado'; 
+          doc.estado = 'VIGENTE';
+
+          const prevVigentes = window.cachedDocs.filter(d => d.codigo === doc.codigo && String(d.id) !== String(doc.id) && d.estado === 'VIGENTE');
+          for (const prevDoc of prevVigentes) {
+            prevDoc.estado = 'OBSOLETO';
+            prevDoc.fase = 'Obsoleto';
+            prevDoc.motivo_cambio = doc.motivo_cambio || doc.justificacion_cambio || `Reemplazado por versión ${doc.version}`;
+            window.cachedDocs = window.cachedDocs.filter(d => String(d.id) !== String(prevDoc.id));
+            window.cachedObsoletos.unshift(prevDoc);
+            await window.upsertDocumentoEnSupabase(prevDoc);
+
+            const copiasPrevias = (window.cachedCopiasControladas || []).filter(c =>
+              (String(c.docId) === String(prevDoc.id) || (c.docCodigo === prevDoc.codigo && c.docVersion === prevDoc.version)) &&
+              (c.estado || 'Activa').toLowerCase() === 'activa'
+            );
+            for (const cp of copiasPrevias) {
+              cp.estado = 'Obsoleta';
+              cp.fechaConciliacion = new Date().toISOString();
+              cp.observacionConciliacion = `Retiro automático por entrada en vigencia de ${doc.codigo} v${doc.version}`;
+              await window.upsertCopiaControladaEnSupabase(cp);
+            }
           }
-          nc.firmas.revisado = usr.correo;
-        } else if (significado === 'Aprobación' || significado === 'Autorización Final de Versión Vigente') {
-          if (!nc.firmas.elaborado || !nc.firmas.revisado) {
-            alert("⛔ Control GxP: Se requieren las firmas previas de 'Creación / Edición' y 'Revisión Técnica' antes de Aprobar.");
-            return;
-          }
-          if (!isAdmin && !rolesUsr.includes('rol_aprobador')) {
-            alert("⛔ Control GxP: No tienes el rol de 'Aprobador Final' asignado para aprobar esta No Conformidad.");
-            return;
-          }
-          nc.firmas.aprobado = usr.correo;
         }
 
         await window.registrarFirmaPart11EnSupabase({
-          tabla: 'no_conformidades',
-          registroId: nc.id,
-          referenciaTexto: nc.consecutivo,
-          userObj: usr,
+          tabla: 'documentos',
+          registroId: doc.id,
+          referenciaTexto: `${doc.codigo} v${doc.version}`,
+          userObj: user,
           significado: significado,
-          justificacion: `${(nc.descripcion || '').substring(0, 140)} (Estado: ${nc.estado})`
+          justificacion: `${doc.titulo} — Fase alcanzada: ${doc.estado === 'VIGENTE' ? 'VIGENTE' : doc.fase}`
         });
 
-        await window.upsertNCEnSupabase(nc);
-        await window.saveData(true);
-        window.renderNCs();
-        window.toggleModal('modalFirmaPart11', false);
-        window.logAudit('FIRMA_NC', `NC ${nc.consecutivo} firmada por ${usr.correo} como ${significado}`);
-        return;
-      }
-      // ----------------------------------------
-
-      // --- LÓGICA ORIGINAL PARA FIRMAR DOCUMENTOS ---
-      if (!doc) { alert("⛔ Documento no encontrado."); return; }
-      const verifDoc = await window.verificarCredencialGxP(email, pass);
-      if (!verifDoc.ok) { alert(`⛔ ${verifDoc.motivo}`); return; }
-      const user = verifDoc.user;
+        window.registrarAuditTrail(user.correo, 'FIRM_PART11', `Firma aplicada sobre ${doc.codigo} (Fase lograda: ${doc.estado || doc.fase}).`); 
+        await window.saveData(true); 
+        window.toggleModal('modalFirmaPart11', false); 
+        window.renderAllData();
+      };
       
-      const isAdmin = user.rolesIds.includes('rol_admin');
-      const isQA = user.areasAsignadas && user.areasAsignadas.includes('ar_qa');
-
-      if (!isAdmin && doc.fase !== 'Autorización Final' && (!user.areasAsignadas || !user.areasAsignadas.includes(doc.areaId))) {
-          alert("⛔ Control GxP: Acceso Denegado. Su perfil no está autorizado para firmar documentos de esta área.");
-          return;
-      }
-
-      if(doc.fase === 'Elaboración') {
-        if(!user.rolesIds.includes('rol_autor') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Autor' asignado para firmar este documento."); return; }
-        if(significado !== 'Creación / Edición') { alert("⛔ Control GxP: El significado de la firma para esta fase debe ser 'Creación / Edición'."); return; }
-        doc.fase = 'Revisión';
-      } 
-      else if(doc.fase === 'Revisión') {
-        if(!user.rolesIds.includes('rol_revisor') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Revisor Técnico' asignado."); return; }
-        if(significado !== 'Revisión Técnica') { alert("⛔ Control GxP: El significado de la firma debe ser 'Revisión Técnica'."); return; }
-        doc.fase = 'Aprobación';
-      } 
-      else if(doc.fase === 'Aprobación') {
-        if(!user.rolesIds.includes('rol_aprobador') && !isAdmin) { alert("⛔ Control GxP: No tienes el rol de 'Aprobador Final' asignado."); return; }
-        if(significado !== 'Aprobación') { alert("⛔ Control GxP: El significado de la firma debe ser 'Aprobación'."); return; }
-        doc.fase = 'Autorización Final';
-      }
-      else if(doc.fase === 'Autorización Final') {
-        if(!isQA && !isAdmin) { alert("⛔ Control GxP: Solo el área de Aseguramiento de Calidad (QA) puede dar la Autorización Final tras verificar la divulgación."); return; }
-        if(significado !== 'Autorización Final de Versión Vigente') { alert("⛔ Control GxP: El significado de la firma debe ser 'Autorización Final de Versión Vigente'."); return; }
-        doc.fase = 'Aprobado'; 
-        doc.estado = 'VIGENTE';
-
-        // Obsolescer automáticamente versiones vigentes anteriores del mismo código
-        const prevVigentes = window.cachedDocs.filter(d => d.codigo === doc.codigo && d.id !== doc.id && d.estado === 'VIGENTE');
-        for (const prevDoc of prevVigentes) {
-          prevDoc.estado = 'OBSOLETO';
-          prevDoc.fase = 'Obsoleto';
-          prevDoc.motivo_cambio = doc.motivo_cambio || doc.justificacion_cambio || `Reemplazado por versión ${doc.version}`;
-          window.cachedDocs = window.cachedDocs.filter(d => d.id !== prevDoc.id);
-          window.cachedObsoletos.unshift(prevDoc);
-          await window.upsertDocumentoEnSupabase(prevDoc);
-
-          // Marcar como obsoletas las copias controladas activas de la versión anterior
-          const copiasPrevias = (window.cachedCopiasControladas || []).filter(c =>
-            (c.docId === prevDoc.id || (c.docCodigo === prevDoc.codigo && c.docVersion === prevDoc.version)) &&
-            (c.estado || 'Activa').toLowerCase() === 'activa'
-          );
-          for (const cp of copiasPrevias) {
-            cp.estado = 'Obsoleta';
-            cp.fechaConciliacion = new Date().toISOString();
-            cp.observacionConciliacion = `Retiro automático por entrada en vigencia de ${doc.codigo} v${doc.version}`;
-            await window.upsertCopiaControladaEnSupabase(cp);
-          }
-        }
-      }
-
-       await window.registrarFirmaPart11EnSupabase({
-        tabla: 'documentos',
-        registroId: doc.id,
-        referenciaTexto: `${doc.codigo} v${doc.version}`,
-        userObj: user,
-        significado: significado,
-        justificacion: `${doc.titulo} — Fase alcanzada: ${doc.estado === 'VIGENTE' ? 'VIGENTE' : doc.fase}`
-      });
-
-      window.registrarAuditTrail(user.correo, 'FIRM_PART11', `Firma aplicada sobre ${doc.codigo} (Fase lograda: ${doc.estado || doc.fase}).`); 
-      await window.saveData(); 
-      window.toggleModal('modalFirmaPart11', false); 
-      window.renderAllData();
-    };
-
     window.viewDocument = async function(docId) {
       let doc = window.cachedDocs.find(x => x.id === docId) || window.cachedObsoletos.find(x => x.id === docId);
       if (!doc || !doc.archivo_url) { alert("El documento no tiene PDF adjunto."); return; }
