@@ -1663,22 +1663,38 @@
         }
 
         const hashIngresado = await window.generarHashSHA256(passNorm);
+
+        try {
+          const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/validar_credencial_gxp`, {
+            method: 'POST',
+            headers: HEADERS,
+            body: JSON.stringify({
+              p_login: loginNorm,
+              p_hash_sha256: hashIngresado,
+              p_pass_plano: passNorm
+            })
+          });
+
+          if (rpcRes.ok) {
+            const resultado = await rpcRes.json();
+            if (!resultado || !resultado.ok) {
+              return { ok: false, motivo: (resultado && resultado.motivo) || 'Credenciales inválidas.' };
+            }
+            return { ok: true, user: usr };
+          }
+        } catch (err) {
+          console.warn('Fallo de red llamando a RPC validar_credencial_gxp, usando respaldo local:', err);
+        }
+
+        // Respaldo de contingencia solo si no hay red
         const hashGuardado = (usr.pin_firma_hash || '').trim().toLowerCase();
         const passGuardado = (usr.password || '').trim();
+        const coincide = (hashGuardado && hashGuardado === hashIngresado) ||
+                         (passGuardado && (passGuardado === passNorm || passGuardado.toLowerCase() === hashIngresado));
 
-        const coincideHash = Boolean(hashGuardado && hashIngresado && hashGuardado === hashIngresado);
-        const coincideLegacy = Boolean(passGuardado && (passGuardado === passNorm || passGuardado.toLowerCase() === hashIngresado));
-
-        if (!coincideHash && !coincideLegacy) {
+        if (!coincide) {
           return { ok: false, motivo: 'Contraseña incorrecta.' };
         }
-
-        // Migración transparente a SHA-256 si pin_firma_hash estaba vacío o desactualizado respecto a password
-        if (!coincideHash && coincideLegacy && hashIngresado) {
-          usr.pin_firma_hash = hashIngresado;
-          usr._migrarHashPendiente = true;
-        }
-
         return { ok: true, user: usr };
       };
 
@@ -1809,8 +1825,8 @@
             if (Array.isArray(rolesData)) window.supabaseRolesCatalog = rolesData;
           }
 
-          // 2. Cargar usuarios_gxp
-          const resUsers = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?select=*&order=created_at.asc`, {
+          // 2. Cargar usuarios_gxp (sin descargar password ni pin_firma_hash al navegador)
+          const resUsers = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?select=id,email,username,nombre_completo,cargo,area_id,rol,rol_id,estado,created_at&order=created_at.asc`, {
             method: 'GET',
             headers: HEADERS
           });
@@ -1930,8 +1946,10 @@
             }
           }
 
+          const selectSeguro = 'id,email,username,nombre_completo,cargo,area_id,rol,rol_id,estado';
+
           if (targetId) {
-            const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?id=eq.${targetId}`, {
+            const patchRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?id=eq.${targetId}&select=${selectSeguro}`, {
               method: 'PATCH',
               headers: { ...HEADERS, 'Prefer': 'return=representation' },
               body: JSON.stringify(payload)
@@ -1944,7 +1962,7 @@
             const updated = await patchRes.json();
             return updated[0] || { id: targetId, ...payload };
           } else {
-            const postRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp`, {
+            const postRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?select=${selectSeguro}`, {
               method: 'POST',
               headers: { ...HEADERS, 'Prefer': 'return=representation' },
               body: JSON.stringify(payload)
