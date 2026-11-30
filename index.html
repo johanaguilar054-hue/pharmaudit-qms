@@ -1258,7 +1258,10 @@
       <div class="border-b pb-2"><h3 class="font-bold text-sm text-cyan-900">📊 Evaluación de Efectividad y Cierre QA</h3></div>
       <input type="hidden" id="efecCapaId">
       
-      <div><label class="block font-semibold mb-1">Resultados de la Verificación (Datos Objetivos) *</label><textarea id="efecResultados" rows="3" class="w-full p-2 border rounded bg-cyan-50"></textarea></div>
+      <div class="block w-full">
+        <label for="efecResultados" class="block font-semibold mb-1 text-slate-800">Resultados de la Verificación (Datos Objetivos) *</label>
+        <textarea id="efecResultados" rows="3" placeholder="Ingrese la evidencia objetiva, registros verificados y conclusión de efectividad..." class="w-full p-2 border border-cyan-300 rounded bg-cyan-50 text-slate-800 focus:bg-white outline-none focus:ring-2 focus:ring-cyan-500"></textarea>
+      </div>
       
       <div class="border-t pt-2">
         <div class="font-bold text-slate-800 text-[11px] mb-2">✍️ Firma Electrónica de Cierre (Part 11)</div>
@@ -2679,12 +2682,18 @@
 
           const defaultLimite = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
           const fechaLim = capa.fechaLimite || (acciones[0]?.fecha) || (acciones[0]?.fechaLimite) || defaultLimite;
+          const tipoAccionNorm = String(capa.tipo || 'CORRECTIVA')
+            .trim()
+            .toUpperCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .substring(0, 30);
 
           const payloadBase = {
             id: capa.id,
             codigo: String(capa.consecutivo || capa.codigo || `CAPA-${Date.now()}`).substring(0, 30),
             desviacion_id: window.esUUID(ncUuid) ? ncUuid : null,
-            tipo_accion: String(capa.tipo || 'Correctiva').substring(0, 30),
+            tipo_accion: tipoAccionNorm,
             plan_accion: resumenPlan,
             responsable: String(capa.responsable || acciones[0]?.responsable || window.activeGxpUser?.correo || 'QA').substring(0, 100),
             fecha_limite: fechaLim,
@@ -5742,10 +5751,13 @@ window.avanzarEstadoCAPA = async function(id) {
 
 window.guardarEfectividad = async function() {
   const capaId = document.getElementById('efecCapaId').value;
-  const capa = window.cachedCAPAs.find(c => c.id === capaId);
+  const capa = window.cachedCAPAs.find(c => String(c.id) === String(capaId));
+  if (!capa) { alert("⛔ No se encontró el Plan CAPA seleccionado."); return; }
+
   const emailQA = document.getElementById('efecQAEmail').value.trim();
   const passQA = document.getElementById('efecQAPass').value.trim();
-  const resultados = document.getElementById('efecResultados').value.trim();
+  const resultadosEl = document.getElementById('efecResultados');
+  const resultados = resultadosEl ? resultadosEl.value.trim() : '';
 
   if (!resultados) { alert("Debe ingresar los resultados de la verificación."); return; }
 
@@ -5759,6 +5771,9 @@ window.guardarEfectividad = async function() {
     return;
   }
 
+  capa.resultadoEfectividad = resultados;
+  capa.evaluadorEfectividad = userQA.correo;
+  capa.eficaz = true;
   capa.efectividad = {
     resultados: resultados,
     conclusion: 'Efectivo y Verificado',
@@ -6079,8 +6094,21 @@ window.avanzarEstadoNC = async function(id) {
   ];
 
   const idx = flujo.indexOf(nc.estado);
-  if (idx >= 0 && idx < flujo.length - 1) {
-    nc.estado = flujo[idx + 1];
+  const siguienteEstado = (idx >= 0 && idx < flujo.length - 1) ? flujo[idx + 1] : null;
+
+  if (nc.estado === 'Cerrado Operativo' || siguienteEstado === 'En Evaluación de Efectividad') {
+    const tieneCAPA = (window.cachedCAPAs || []).some(c =>
+      String(c.ncId || '') === String(nc.id) ||
+      (nc.consecutivo && String(c.ncConsecutivo || '').trim().toUpperCase() === String(nc.consecutivo).trim().toUpperCase())
+    );
+    if (!tieneCAPA) {
+      alert(`⛔ Control GxP: No es posible avanzar la NC ${nc.consecutivo} a "En Evaluación de Efectividad" porque no tiene ningún Plan CAPA asociado.\n\nCree primero el Plan CAPA vinculado a esta No Conformidad en el Módulo CAPA.`);
+      return;
+    }
+  }
+
+  if (siguienteEstado) {
+    nc.estado = siguienteEstado;
     if (nc.estado === 'Cerrado Definitivo') {
       nc.fechaCierre = new Date().toISOString().split('T')[0];
     }
