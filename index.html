@@ -2027,17 +2027,35 @@
 
       window.cargarAuditTrailDesdeSupabase = async function(legacyAuditBackup = []) {
         try {
-          const res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=timestamp.desc&limit=1000`, {
+          let res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=timestamp.desc&limit=1000`, {
             method: 'GET',
             headers: HEADERS
           });
-          if (!res.ok) return false;
+
+          // Reintento sin ordenamiento si hubiera conflicto con el identificador de columna
+          if (!res.ok) {
+            res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=1000`, {
+              method: 'GET',
+              headers: HEADERS
+            });
+          }
+
+          if (!res.ok) {
+            const errBody = await res.text().catch(() => '');
+            console.warn(`Audit Trail Supabase devolvió HTTP ${res.status}. Conservando respaldo local.`, errBody);
+            if ((!Array.isArray(window.auditTrailLogs) || window.auditTrailLogs.length === 0) && Array.isArray(legacyAuditBackup)) {
+              window.auditTrailLogs = legacyAuditBackup;
+            }
+            return false;
+          }
+
           const rows = await res.json();
 
           if (Array.isArray(rows) && rows.length > 0) {
             window.auditTrailLogs = rows.map(r => {
               const vNuevo = (r.valor_nuevo && typeof r.valor_nuevo === 'object') ? r.valor_nuevo : {};
-              const fechaStr = r.timestamp ? String(r.timestamp).replace('T', ' ').substring(0, 19) : '';
+              const rawTs = r.timestamp || r.created_at || '';
+              const fechaStr = rawTs ? String(rawTs).replace('T', ' ').substring(0, 19) : '';
               return {
                 id: r.id,
                 fecha: fechaStr,
@@ -2064,6 +2082,9 @@
           return true;
         } catch (err) {
           console.warn("No se pudo leer audit_trail desde Supabase, usando respaldo local:", err);
+          if ((!Array.isArray(window.auditTrailLogs) || window.auditTrailLogs.length === 0) && Array.isArray(legacyAuditBackup)) {
+            window.auditTrailLogs = legacyAuditBackup;
+          }
           return false;
         }
       };
@@ -5529,7 +5550,12 @@ window.renderCAPAs = function() {
   const tbody = document.getElementById('table-capas');
   if (!tbody) return;
 
-  const visibles = (window.cachedCAPAs || []).filter(capa => window.usuarioPuedeVerCAPA(capa, window.activeGxpUser));
+  // Filtrar registros corruptos (sin metodología definida, como CAPA-2026-008) y aplicar permisos
+  const visibles = (window.cachedCAPAs || []).filter(capa => {
+    const met = String(capa?.metodologia || '').trim();
+    if (!met || met.toLowerCase() === 'undefined' || met.toLowerCase() === 'null') return false;
+    return window.usuarioPuedeVerCAPA(capa, window.activeGxpUser);
+  });
 
   const kpiTotal = document.getElementById('kpi-capa-total');
   const kpiEjec = document.getElementById('kpi-capa-ejecucion');
@@ -5562,12 +5588,14 @@ window.renderCAPAs = function() {
     const ncStr = nc ? nc.consecutivo : (capa.ncConsecutivo || 'N/A');
 
     let colorEstado = 'bg-slate-100 text-slate-700';
-    if (capa.estado.includes('Cerrado')) colorEstado = 'bg-emerald-100 text-emerald-700';
+    if ((capa.estado || '').includes('Cerrado')) colorEstado = 'bg-emerald-100 text-emerald-700';
     else if (capa.estado === 'En Ejecución') colorEstado = 'bg-amber-100 text-amber-700';
 
-    const totalActs = capa.plan ? capa.plan.length : 0;
-    const compActs = capa.plan ? capa.plan.filter(a => a.estado === 'Completado').length : 0;
+    const planList = Array.isArray(capa.plan) ? capa.plan : [];
+    const totalActs = planList.length;
+    const compActs = planList.filter(a => a.estado === 'Completado').length;
     const pct = totalActs > 0 ? Math.round((compActs / totalActs) * 100) : 0;
+    const safeId = String(capa.id || '').replace(/'/g, "\\'");
 
     return `<tr class="hover:bg-slate-50 transition">
       <td class="p-2 border font-mono font-bold text-purple-700">${capa.consecutivo}</td>
@@ -5583,11 +5611,11 @@ window.renderCAPAs = function() {
         </div>
       </td>
       <td class="p-2 border text-center space-x-1">
-        <button onclick="window.verDetalleCAPA('${capa.id}')" class="bg-blue-100 text-blue-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-blue-200 cursor-pointer" title="Ver Detalle">👁️</button>
+        <button type="button" onclick="window.verDetalleCAPA('${safeId}')" class="bg-blue-100 text-blue-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-blue-200 cursor-pointer" title="Ver Detalle">👁️</button>
         ${(capa.estado !== 'Cerrado Definitivo') ?
-          `<button onclick="window.abrirModalEditarCAPA('${capa.id}')" class="bg-amber-100 text-amber-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-amber-200 cursor-pointer" title="Editar">✏️</button>`
+          `<button type="button" onclick="window.abrirModalEditarCAPA('${safeId}')" class="bg-amber-100 text-amber-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-amber-200 cursor-pointer" title="Editar">✏️</button>`
           : ''}
-        <button onclick="window.avanzarEstadoCAPA('${capa.id}')" class="bg-slate-100 text-slate-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-slate-200 cursor-pointer" title="Avanzar Estado / Ejecutar">⏭️</button>
+        <button type="button" onclick="window.avanzarEstadoCAPA('${safeId}')" class="bg-slate-100 text-slate-700 px-2 py-1 rounded text-[10px] font-bold hover:bg-slate-200 cursor-pointer" title="Avanzar Estado / Ejecutar">⏭️</button>
       </td>
     </tr>`;
   }).join('');
@@ -5690,12 +5718,13 @@ window.guardarCAPACompleta = async function() {
 };
 
 window.avanzarEstadoCAPA = async function(id) {
-  const capa = window.cachedCAPAs.find(c => c.id === id);
+  const capa = (window.cachedCAPAs || []).find(c => String(c.id) === String(id));
   if (!capa) return;
 
+  const planLista = Array.isArray(capa.plan) ? capa.plan : [];
   const isAdmin = window.activeGxpUser.rolesIds.includes('rol_admin') || window.esAdminMaster(window.activeGxpUser);
   if (!isAdmin) {
-    const esParticipante = capa.plan.some(a => {
+    const esParticipante = planLista.some(a => {
       const emp = window.cachedEmpleados.find(e => `${e.nombres} ${e.apellidos}` === a.responsable);
       return emp && String(emp.id) === String(window.activeGxpUser.empleadoId);
     });
@@ -5949,12 +5978,17 @@ window.guardarEfectividad = async function() {
     };
 
     window.abrirModalEditarCAPA = function(id) {
-      const capa = window.cachedCAPAs.find(c => c.id === id);
+      const capa = (window.cachedCAPAs || []).find(c => String(c.id) === String(id));
       if (!capa) return;
+
+      if (!window.usuarioPuedeVerCAPA(capa)) {
+        alert("⛔ Control GxP: No tiene permisos para editar este Plan CAPA.");
+        return;
+      }
 
       document.getElementById('modalCAPATitle').innerText = `✏️ Editar Plan CAPA: ${capa.consecutivo}`;
       document.getElementById('capaEditId').value = capa.id;
-      document.getElementById('capaConsecutivo').value = capa.consecutivo;
+      document.getElementById('capaConsecutivo').value = capa.consecutivo || '';
       
       const selNC = document.getElementById('capaNCSelect');
       if (selNC) {
@@ -5962,7 +5996,7 @@ window.guardarEfectividad = async function() {
           const desc = n.descripcion ? n.descripcion.substring(0, 30) : 'Sin descripción';
           return `<option value="${n.id}">${n.consecutivo || 'S/N'} - ${desc}...</option>`;
         }).join('');
-        selNC.value = capa.ncId;
+        selNC.value = capa.ncId || '';
       }
 
       document.getElementById('capaMetodologia').value = capa.metodologia || '5 Porqués';
@@ -5971,7 +6005,7 @@ window.guardarEfectividad = async function() {
       const container = document.getElementById('contenedorPlanAccion');
       if (container) {
         container.innerHTML = '';
-        if (capa.plan && capa.plan.length > 0) {
+        if (Array.isArray(capa.plan) && capa.plan.length > 0) {
           capa.plan.forEach(act => window.agregarActividadPlan(act));
         } else {
           window.agregarActividadPlan();
@@ -6028,6 +6062,33 @@ window.verDetalleNC = function(id) {
   const respName = resp ? `${resp.nombres} ${resp.apellidos}` : (nc.responsable || 'N/A');
   const firmas = nc.firmas || {};
 
+  // Buscar Plan CAPA asociado y su evaluación de efectividad
+  const capaAsociada = (window.cachedCAPAs || []).find(c =>
+    String(c.ncId || '') === String(nc.id) ||
+    (nc.consecutivo && String(c.ncConsecutivo || '').trim().toUpperCase() === String(nc.consecutivo).trim().toUpperCase())
+  );
+
+  const textoEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.resultados)
+    ? capaAsociada.efectividad.resultados
+    : (capaAsociada && capaAsociada.resultadoEfectividad ? capaAsociada.resultadoEfectividad : '');
+
+  const firmanteEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.firmadoPor)
+    ? capaAsociada.efectividad.firmadoPor
+    : (capaAsociada && capaAsociada.evaluadorEfectividad ? capaAsociada.evaluadorEfectividad : (firmas.aprobado || 'QA'));
+
+  const bloqueEfectividadNC = (capaAsociada && textoEfectividad) ? `
+    <div class="p-3 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-950 space-y-1">
+      <div class="font-bold text-emerald-900 flex items-center justify-between">
+        <span>✅ Evaluación de Efectividad y Cierre QA (${capaAsociada.consecutivo || 'CAPA'})</span>
+        <span class="text-[10px] font-mono bg-emerald-200/80 px-2 py-0.5 rounded">Verificado</span>
+      </div>
+      <p class="text-emerald-900 mt-1">${textoEfectividad}</p>
+      <p class="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/80">
+        <strong>Aprobado / Verificado por:</strong> <span class="font-mono">${firmanteEfectividad}</span>
+      </p>
+    </div>
+  ` : '';
+
   document.getElementById('viewNCTitle').innerText = `Detalle NC: ${nc.consecutivo}`;
   document.getElementById('viewNCBody').innerHTML = `
     <div class="grid grid-cols-2 gap-2 bg-amber-50/60 p-3 rounded-lg border border-amber-200">
@@ -6050,6 +6111,7 @@ window.verDetalleNC = function(id) {
       <div class="p-2 bg-slate-50 rounded border"><strong>Revisado:</strong><br><span class="font-mono text-cyan-800">${firmas.revisado || 'Pendiente'}</span></div>
       <div class="p-2 bg-slate-50 rounded border"><strong>Aprobado:</strong><br><span class="font-mono text-cyan-800">${firmas.aprobado || 'Pendiente'}</span></div>
     </div>
+    ${bloqueEfectividadNC}
   `;
 
   window.toggleModal('modalVerDetalleNC', true);
