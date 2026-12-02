@@ -569,9 +569,8 @@
             <h2 class="font-bold text-sm text-slate-800">📜 Audit Trail Inalterable (ALCOA+)</h2>
             <p class="text-[11px] text-slate-500">Registro histórico de eventos y firmas electrónicas</p>
           </div>
-          <button type="button" onclick="window.exportarAuditTrailPDF()" class="bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold shadow transition cursor-pointer flex items-center space-x-1">
-            <span>📄</span>
-            <span>Exportar PDF Oficial GxP</span>
+          <button type="button" onclick="window.exportarAuditTrailExcel(this)" class="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg text-xs font-bold shadow cursor-pointer flex items-center gap-1.5">
+  📊 Exportar Excel (100% Historial)
           </button>
         </div>
 
@@ -3409,31 +3408,129 @@ window.upsertNCEnSupabase = async function(nc) {
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
       };
   
-      window.exportarAuditTrailPDF = function() {
-        if (!window.auditTrailLogs || window.auditTrailLogs.length === 0) {
-          alert("No hay registros en el Audit Trail para exportar.");
+      // 1. Extractor paginado 100% GxP (evita el tope de 1,000 filas por petición de Supabase PostgREST)
+      window.obtenerAuditTrailCompletoGxP = async function(btnElement = null) {
+        const boton = btnElement || (document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null);
+        const textoOriginal = boton ? boton.innerHTML : '';
+
+        if (boton) {
+          boton.disabled = true;
+          boton.innerHTML = '⏳ Descargando historial completo...';
+        }
+
+        try {
+          const BATCH_SIZE = 1000;
+          const MAX_RECORDS = 50000;
+          let offset = 0;
+          let historialCompleto = [];
+          let orderParam = 'timestamp.desc';
+
+          while (offset < MAX_RECORDS) {
+            const queryOrder = orderParam ? `&order=${orderParam}` : '';
+            let res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*${queryOrder}&limit=${BATCH_SIZE}&offset=${offset}`, {
+              method: 'GET',
+              headers: HEADERS
+            });
+
+            // Reintento automático si la columna se llama created_at o si el ordenamiento da timeout
+            if (!res.ok && offset === 0) {
+              orderParam = 'created_at.desc';
+              res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=${orderParam}&limit=${BATCH_SIZE}&offset=${offset}`, {
+                method: 'GET',
+                headers: HEADERS
+              });
+            }
+            if (!res.ok && offset === 0) {
+              orderParam = '';
+              res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=${BATCH_SIZE}&offset=${offset}`, {
+                method: 'GET',
+                headers: HEADERS
+              });
+            }
+
+            if (!res.ok) {
+              throw new Error(`HTTP ${res.status} al descargar lote (offset ${offset})`);
+            }
+
+            const lote = await res.json();
+            if (!Array.isArray(lote) || lote.length === 0) break;
+
+            historialCompleto = historialCompleto.concat(lote);
+            if (boton) {
+              boton.innerHTML = `⏳ Descargando (${historialCompleto.length} registros)...`;
+            }
+
+            if (lote.length < BATCH_SIZE) break;
+            offset += BATCH_SIZE;
+          }
+
+          // Orden cronológico descendente garantizado en memoria
+          historialCompleto.sort((a, b) => {
+            const fa = new Date(a.timestamp || a.created_at || a.fecha || 0).getTime();
+            const fb = new Date(b.timestamp || b.created_at || b.fecha || 0).getTime();
+            return fb - fa;
+          });
+
+          return historialCompleto;
+        } catch (err) {
+          console.error('Error descargando Audit Trail completo desde Supabase:', err);
+          alert('⚠️ No se pudo descargar el 100% desde Supabase. Se exportará el respaldo local disponible.');
+          return Array.isArray(window.cachedAuditTrail) ? [...window.cachedAuditTrail] : [];
+        } finally {
+          if (boton) {
+            boton.disabled = false;
+            boton.innerHTML = textoOriginal;
+          }
+        }
+      };
+
+      // 2. Exportación 100% Audit Trail a Excel
+      window.exportarAuditTrailExcel = async function(btnElement = null) {
+        const registros = await window.obtenerAuditTrailCompletoGxP(btnElement);
+        if (!registros || registros.length === 0) {
+          alert('No hay registros de Audit Trail disponibles para exportar.');
           return;
         }
-        let htmlTabla = `<html><head><style>
-          body { font-family: Arial, sans-serif; font-size: 10px; margin: 20px; }
-          h2 { color: #0f172a; margin-bottom: 4px; }
-          p { color: #64748b; margin-top: 0; font-size: 9px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-          th, td { border: 1px solid #cbd5e1; padding: 6px; text-align: left; }
-          th { background-color: #f1f5f9; font-weight: bold; }
-        </style></head><body>
-        <h2>📜 Reporte Oficial de Audit Trail GxP (ALCOA+)</h2>
-        <p>Generado el: ${new Date().toLocaleString()} | PharmAudit ERP</p>
-        <table><thead><tr><th>Fecha / Hora</th><th>Usuario</th><th>Acción GxP</th><th>Detalle / Evento</th></tr></thead><tbody>`;
-        window.auditTrailLogs.forEach(l => {
-          htmlTabla += `<tr><td>${l.fecha}</td><td>${l.usuario}</td><td><b>${l.accion}</b></td><td>${l.detalle}</td></tr>`;
-        });
-        htmlTabla += `</tbody></table></body></html>`;
-  
-        const win = window.open('', '_blank');
-        win.document.write(htmlTabla);
-        win.document.close();
-        win.print();
+
+        const filasFormateadas = registros.map((r, idx) => ({
+          'N°': idx + 1,
+          'Fecha y Hora': r.timestamp || r.created_at || r.fecha || '',
+          'Usuario': r.usuario || r.usuario_nombre || r.actor || r.user || 'Sistema',
+          'Rol': r.rol || r.role || '',
+          'Módulo': r.modulo || r.module || 'General',
+          'Acción': r.accion || r.action || r.evento || '',
+          'Detalle': r.detalle || r.descripcion || r.details || '',
+          'ID Registro': r.id || r.hash || ''
+        }));
+
+        const fechaArchivo = new Date().toISOString().slice(0, 10);
+
+        // Si SheetJS (XLSX) ya está incluido en el proyecto, genera .xlsx nativo
+        if (typeof XLSX !== 'undefined' && XLSX.utils) {
+          const ws = XLSX.utils.json_to_sheet(filasFormateadas);
+          const wb = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(wb, ws, 'Audit_Trail_GxP');
+          XLSX.writeFile(wb, `Audit_Trail_Completo_GxP_${fechaArchivo}.xlsx`);
+          return;
+        }
+
+        // Fallback nativo sin librerías externas: CSV UTF-8 con BOM y separador ';' (abre directo en Excel con tildes intactas)
+        const headers = Object.keys(filasFormateadas[0]);
+        const csvRows = [
+          headers.join(';'),
+          ...filasFormateadas.map(row =>
+            headers.map(h => `"${String(row[h] ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`).join(';')
+          )
+        ];
+        const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `Audit_Trail_Completo_GxP_${fechaArchivo}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
       };
   
       window.abrirModalNuevaVersion = function() {
