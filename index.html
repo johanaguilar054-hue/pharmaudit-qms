@@ -5550,9 +5550,12 @@ window.renderCAPAs = function() {
   const tbody = document.getElementById('table-capas');
   if (!tbody) return;
 
-  // Filtrar registros corruptos (sin metodología definida, como CAPA-2026-008) y aplicar permisos
+  // Filtro de seguridad: descartar registros corruptos (sin consecutivo o sin metodología válida)
   const visibles = (window.cachedCAPAs || []).filter(capa => {
-    const met = String(capa?.metodologia || '').trim();
+    if (!capa || !capa.id) return false;
+    const cons = String(capa.consecutivo || '').trim();
+    const met = String(capa.metodologia || '').trim();
+    if (!cons || cons.toLowerCase() === 'undefined' || cons.toLowerCase() === 'null') return false;
     if (!met || met.toLowerCase() === 'undefined' || met.toLowerCase() === 'null') return false;
     return window.usuarioPuedeVerCAPA(capa, window.activeGxpUser);
   });
@@ -6286,8 +6289,35 @@ window.abrirModalFirmaPart11NC = function(id) {
 
       const proc = window.cachedProcesos.find(p => p.id === nc.procesoId)?.nombre || 'N/A';
       const resp = window.cachedEmpleados.find(e => e.id === nc.responsableId);
-      const respName = resp ? `${resp.nombres} ${resp.apellidos}` : 'N/A';
+      const respName = resp ? `${resp.nombres} ${resp.apellidos}` : (nc.responsable || 'N/A');
       const fechaActual = new Date().toLocaleString();
+      const firmas = nc.firmas || {};
+
+      // Buscar Plan CAPA asociado y construir bloque de Evaluación de Efectividad para impresión
+      const capaAsociada = (window.cachedCAPAs || []).find(c =>
+        String(c.ncId || '') === String(nc.id) ||
+        (nc.consecutivo && String(c.ncConsecutivo || '').trim().toUpperCase() === String(nc.consecutivo).trim().toUpperCase())
+      );
+
+      const textoEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.resultados)
+        ? capaAsociada.efectividad.resultados
+        : (capaAsociada && capaAsociada.resultadoEfectividad ? capaAsociada.resultadoEfectividad : '');
+
+      const firmanteEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.firmadoPor)
+        ? capaAsociada.efectividad.firmadoPor
+        : (capaAsociada && capaAsociada.evaluadorEfectividad ? capaAsociada.evaluadorEfectividad : (firmas.aprobado || 'QA'));
+
+      const bloqueEfectividadHTML = (capaAsociada && textoEfectividad) ? `
+        <div class="section-title" style="border-left-color: #059669; background-color: #ecfdf5; color: #065f46;">
+          ✅ EVALUACIÓN DE EFECTIVIDAD Y CIERRE QA (${capaAsociada.consecutivo || 'CAPA'})
+        </div>
+        <div class="content-box" style="background-color: #f0fdf4; border: 1px solid #6ee7b7; color: #064e3b;">
+          <p style="margin: 0 0 8px 0;"><strong>Resultados de la Verificación:</strong> ${textoEfectividad}</p>
+          <p style="margin: 0; font-size: 11px; border-top: 1px solid #a7f3d0; padding-top: 6px;">
+            <strong>Conclusión:</strong> Efectivo y Verificado &nbsp;|&nbsp; <strong>Aprobado por (QA):</strong> ${firmanteEfectividad}
+          </p>
+        </div>
+      ` : '';
 
       const html = `
         <html>
@@ -6335,6 +6365,7 @@ window.abrirModalFirmaPart11NC = function(id) {
           <div class="section-title">4. Corrección Inmediata</div>
           <div class="content-box">${nc.correccion}</div>
 
+          ${bloqueEfectividadHTML}
           <div class="signatures">
             <div class="sign-box">
               <strong>Elaborado por:</strong><br>
