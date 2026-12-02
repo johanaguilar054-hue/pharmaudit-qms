@@ -3062,82 +3062,119 @@
         ]);
       };
 
-      window.cargarMetrologiaInfraDesdeSupabase = async function() {
+      window.fetchTablaConFallbackOrden = async function(tabla, orderParam) {
+        let res = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?select=*&order=${orderParam}`, { headers: HEADERS });
+        if (!res.ok) {
+          res = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?select=*`, { headers: HEADERS });
+        }
+        return res;
+      };
+
+      window.cargarMetrologiaInfraDesdeSupabase = async function(legacyState = {}) {
         try {
           const [resEq, resCal, resMnt, resInf, resMntInf, resTkt] = await Promise.all([
-            fetch(`${SUPABASE_URL}/rest/v1/equipos?select=*&order=created_at.asc`, { headers: HEADERS }),
-            fetch(`${SUPABASE_URL}/rest/v1/calibraciones?select=*&order=created_at.desc`, { headers: HEADERS }),
-            fetch(`${SUPABASE_URL}/rest/v1/mantenimientos?select=*&order=created_at.desc`, { headers: HEADERS }),
-            fetch(`${SUPABASE_URL}/rest/v1/infraestructura?select=*&order=created_at.asc`, { headers: HEADERS }),
-            fetch(`${SUPABASE_URL}/rest/v1/mantenimientos_infraestructura?select=*&order=created_at.desc`, { headers: HEADERS }),
-            fetch(`${SUPABASE_URL}/rest/v1/tickets_mantenimiento?select=*&order=created_at.desc`, { headers: HEADERS })
+            window.fetchTablaConFallbackOrden('equipos', 'created_at.asc'),
+            window.fetchTablaConFallbackOrden('calibraciones', 'created_at.desc'),
+            window.fetchTablaConFallbackOrden('mantenimientos', 'created_at.desc'),
+            window.fetchTablaConFallbackOrden('infraestructura', 'created_at.asc'),
+            window.fetchTablaConFallbackOrden('mantenimientos_infraestructura', 'created_at.desc'),
+            window.fetchTablaConFallbackOrden('tickets_mantenimiento', 'created_at.desc')
           ]);
 
           let huboMigracionInicial = false;
+
+          // 1. EQUIPOS
+          const legacyEquipos = Array.isArray(legacyState.equipos) && legacyState.equipos.length > 0
+            ? legacyState.equipos
+            : (window.cachedEquipos || []);
 
           if (resEq.ok) {
             const rows = await resEq.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedEquipos = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
-                tag: r.tag,
-                nombre: r.nombre,
-                tipo: r.tipo,
-                criticidad: r.criticidad,
-                fabricante: r.fabricante || '',
-                modelo: r.modelo || '',
-                serie: r.serie || '',
-                areaId: r.area_id || '',
-                procesoId: r.proceso_id || '',
-                ubicacion: r.ubicacion || '',
-                responsable: r.responsable || '',
-                estado: r.estado || 'Operativo',
-                requiereCalibracion: !!r.requiere_calibracion,
-                intervaloCalMonths: r.intervalo_cal_months || 6,
-                fechaUltimaCal: r.fecha_ultima_cal || '',
-                fechaProximaCal: r.fecha_proxima_cal || '',
-                requiereMantenimiento: !!r.requiere_mantenimiento,
-                intervaloMantenimientoMonths: r.intervalo_maint_months || 12,
-                fechaUltimoMaint: r.fecha_ultimo_maint || '',
-                fechaProximoMaint: r.fecha_proximo_maint || '',
-                adjuntoUrl: r.adjunto_url || null
+                id: String(r.id),
+                tag: r.tag || r.metadata_gxp?.tag || 'SIN-TAG',
+                nombre: r.nombre || r.metadata_gxp?.nombre || 'Equipo GxP',
+                tipo: r.tipo || r.metadata_gxp?.tipo || 'Instrumento',
+                criticidad: r.criticidad || r.metadata_gxp?.criticidad || 'Crítico',
+                fabricante: r.fabricante || r.metadata_gxp?.fabricante || '',
+                modelo: r.modelo || r.metadata_gxp?.modelo || '',
+                serie: r.serie || r.metadata_gxp?.serie || '',
+                areaId: r.area_id || r.metadata_gxp?.areaId || '',
+                procesoId: r.proceso_id || r.metadata_gxp?.procesoId || '',
+                ubicacion: r.ubicacion || r.metadata_gxp?.ubicacion || '',
+                responsable: r.responsable || r.metadata_gxp?.responsable || '',
+                estado: r.estado || r.metadata_gxp?.estado || 'Operativo',
+                requiereCalibracion: r.requiere_calibracion !== undefined ? !!r.requiere_calibracion : !!r.metadata_gxp?.requiereCalibracion,
+                intervaloCalMonths: r.intervalo_cal_months || r.metadata_gxp?.intervaloCalMonths || 6,
+                fechaUltimaCal: r.fecha_ultima_cal || r.metadata_gxp?.fechaUltimaCal || '',
+                fechaProximaCal: r.fecha_proxima_cal || r.metadata_gxp?.fechaProximaCal || '',
+                requiereMantenimiento: r.requiere_mantenimiento !== undefined ? !!r.requiere_mantenimiento : !!r.metadata_gxp?.requiereMantenimiento,
+                intervaloMantenimientoMonths: r.intervalo_maint_months || r.metadata_gxp?.intervaloMantenimientoMonths || 12,
+                fechaUltimoMaint: r.fecha_ultimo_maint || r.metadata_gxp?.fechaUltimoMaint || '',
+                fechaProximoMaint: r.fecha_proximo_maint || r.metadata_gxp?.fechaProximoMaint || '',
+                adjuntoUrl: r.adjunto_url || r.metadata_gxp?.adjuntoUrl || null
               }));
-            } else if ((window.cachedEquipos || []).length > 0) {
+            } else if (legacyEquipos.length > 0) {
+              window.cachedEquipos = legacyEquipos.map((e, idx) => ({
+                ...e,
+                id: String(e.id || `EQ-MIG-${idx + 1}`),
+                tag: e.tag || e.codigo || `EQ-${String(idx + 1).padStart(3, '0')}`,
+                nombre: e.nombre || 'Equipo GxP',
+                areaId: e.areaId || e.area_id || '',
+                procesoId: e.procesoId || e.proceso_id || '',
+                adjuntoUrl: e.adjuntoUrl || e.adjunto_url || null
+              }));
               huboMigracionInicial = true;
             }
+          } else if (legacyEquipos.length > 0) {
+            window.cachedEquipos = legacyEquipos;
           }
+
+          // 2. CALIBRACIONES
+          const legacyCalibs = Array.isArray(legacyState.calibraciones) && legacyState.calibraciones.length > 0
+            ? legacyState.calibraciones
+            : (window.cachedCalibraciones || []);
 
           if (resCal.ok) {
             const rows = await resCal.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedCalibraciones = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
-                equipoId: r.equipo_id,
-                fecha: r.fecha,
-                realizadaPor: r.realizada_por || '',
-                asFound: r.as_found || '',
-                asLeft: r.as_left || '',
-                estandares: r.estandares || '',
-                resultado: r.resultado || '',
-                certificadoUrl: r.certificado_url || null,
-                observaciones: r.observaciones || '',
-                proximaFecha: r.proxima_fecha || '',
-                firmadaPor: r.firmada_por || ''
+                id: String(r.id),
+                equipoId: String(r.equipo_id || r.metadata_gxp?.equipoId || ''),
+                fecha: r.fecha || r.metadata_gxp?.fecha || '',
+                realizadaPor: r.realizada_por || r.metadata_gxp?.realizadaPor || '',
+                asFound: r.as_found || r.metadata_gxp?.asFound || '',
+                asLeft: r.as_left || r.metadata_gxp?.asLeft || '',
+                estandares: r.estandares || r.metadata_gxp?.estandares || '',
+                resultado: r.resultado || r.metadata_gxp?.resultado || '',
+                certificadoUrl: r.certificado_url || r.metadata_gxp?.certificadoUrl || null,
+                observaciones: r.observaciones || r.metadata_gxp?.observaciones || '',
+                proximaFecha: r.proxima_fecha || r.metadata_gxp?.proximaFecha || '',
+                firmadaPor: r.firmada_por || r.metadata_gxp?.firmadaPor || ''
               }));
-            } else if ((window.cachedCalibraciones || []).length > 0) {
+            } else if (legacyCalibs.length > 0) {
+              window.cachedCalibraciones = legacyCalibs;
               huboMigracionInicial = true;
             }
+          } else if (legacyCalibs.length > 0) {
+            window.cachedCalibraciones = legacyCalibs;
           }
+
+          // 3. MANTENIMIENTOS
+          const legacyMaints = Array.isArray(legacyState.mantenimientos) && legacyState.mantenimientos.length > 0
+            ? legacyState.mantenimientos
+            : (window.cachedMantenimientos || []);
 
           if (resMnt.ok) {
             const rows = await resMnt.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedMantenimientos = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
-                equipoId: r.equipo_id,
+                id: String(r.id),
+                equipoId: String(r.equipo_id || ''),
                 tipo: r.tipo || '',
                 estado: r.estado || '',
                 fechaProgramada: r.fecha_programada || '',
@@ -3149,17 +3186,23 @@
                 observaciones: r.observaciones || '',
                 fotosUrls: Array.isArray(r.fotos_urls) ? r.fotos_urls : []
               }));
-            } else if ((window.cachedMantenimientos || []).length > 0) {
+            } else if (legacyMaints.length > 0) {
+              window.cachedMantenimientos = legacyMaints;
               huboMigracionInicial = true;
             }
           }
+
+          // 4. INFRAESTRUCTURA
+          const legacyInfra = Array.isArray(legacyState.infraestructura) && legacyState.infraestructura.length > 0
+            ? legacyState.infraestructura
+            : (window.cachedInfraestructura || []);
 
           if (resInf.ok) {
             const rows = await resInf.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedInfraestructura = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
+                id: String(r.id),
                 codigo: r.codigo,
                 areaId: r.area_id || '',
                 nombre: r.nombre,
@@ -3168,17 +3211,23 @@
                 fechaUltimoMaint: r.fecha_ultimo_maint || '',
                 estado: r.estado || 'Operativo'
               }));
-            } else if ((window.cachedInfraestructura || []).length > 0) {
+            } else if (legacyInfra.length > 0) {
+              window.cachedInfraestructura = legacyInfra;
               huboMigracionInicial = true;
             }
           }
+
+          // 5. MANTENIMIENTOS INFRAESTRUCTURA
+          const legacyMntInfra = Array.isArray(legacyState.mantenimientosInfra) && legacyState.mantenimientosInfra.length > 0
+            ? legacyState.mantenimientosInfra
+            : (window.cachedMantenimientosInfra || []);
 
           if (resMntInf.ok) {
             const rows = await resMntInf.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedMantenimientosInfra = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
+                id: String(r.id),
                 infraId: r.infra_id,
                 tipo: r.tipo || '',
                 estado: r.estado || '',
@@ -3187,17 +3236,23 @@
                 detalles: r.detalles || '',
                 fotosUrls: Array.isArray(r.fotos_urls) ? r.fotos_urls : []
               }));
-            } else if ((window.cachedMantenimientosInfra || []).length > 0) {
+            } else if (legacyMntInfra.length > 0) {
+              window.cachedMantenimientosInfra = legacyMntInfra;
               huboMigracionInicial = true;
             }
           }
+
+          // 6. TICKETS MANTENIMIENTO
+          const legacyTickets = Array.isArray(legacyState.tickets) && legacyState.tickets.length > 0
+            ? legacyState.tickets
+            : (window.cachedTicketsMantenimiento || []);
 
           if (resTkt.ok) {
             const rows = await resTkt.json();
             if (Array.isArray(rows) && rows.length > 0) {
               window.cachedTicketsMantenimiento = rows.map(r => ({
                 ...(r.metadata_gxp || {}),
-                id: r.id,
+                id: String(r.id),
                 consecutivo: r.consecutivo || r.id,
                 tipoActivo: r.tipo_activo || 'Equipo',
                 activoId: r.activo_id || '',
@@ -3208,11 +3263,13 @@
                 estado: r.estado || 'Abierto',
                 firmadoPor: r.firmado_por || ''
               }));
-            } else if ((window.cachedTicketsMantenimiento || []).length > 0) {
+            } else if (legacyTickets.length > 0) {
+              window.cachedTicketsMantenimiento = legacyTickets;
               huboMigracionInicial = true;
             }
           }
 
+          // Migrar automáticamente datos heredados de erp_state a las tablas relacionales
           if (huboMigracionInicial) {
             await window.sincronizarMetrologiaInfraConSupabase();
           }
@@ -3552,7 +3609,7 @@ window.upsertNCEnSupabase = async function(nc) {
           await window.cargarFirmasPart11DesdeSupabase();
           await window.cargarAreasProcesosDocsDesdeSupabase(dbState);
           await window.cargarQMSDesdeSupabase();
-          await window.cargarMetrologiaInfraDesdeSupabase();
+          await window.cargarMetrologiaInfraDesdeSupabase(dbState);
         } catch(e) {
           console.error("Accediendo en modo local por fallo de red:", e);
         } finally {
@@ -4371,7 +4428,7 @@ window.upsertNCEnSupabase = async function(nc) {
           }
         }
   
-        await window.saveData();
+       await window.saveData(true);
         window.toggleModal('modalEquipo', false);
         window.renderAllData();
       };
