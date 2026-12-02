@@ -3408,7 +3408,7 @@ window.upsertNCEnSupabase = async function(nc) {
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
       };
   
-      // Exportación paginada 100% GxP (Conteo inicial + lotes de 1000 sin timeout en BD)
+      // Exportación paginada por cursor (Keyset Pagination sobre PK bigint) sin OFFSET ni JSONB pesados
       window.exportarAuditTrailExcel = async function(btnElement = null) {
         const boton = btnElement || (document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null);
         const textoOriginal = boton ? boton.innerHTML : '📊 Exportar Excel (100% Historial)';
@@ -3416,57 +3416,47 @@ window.upsertNCEnSupabase = async function(nc) {
 
         if (boton) {
           boton.disabled = true;
-          boton.innerHTML = '⏳ Contando registros en Supabase...';
+          boton.innerHTML = '⏳ Iniciando descarga...';
         }
 
         try {
           const BATCH_SIZE = 1000;
-          let totalRegistros = 0;
+          const COLUMNAS = 'id,timestamp,usuario,accion,tabla_afectada,registro_id,motivo_cambio';
+          const requestHeaders = Object.fromEntries(
+            Object.entries(HEADERS || {}).filter(([k]) => k.toLowerCase() !== 'prefer')
+          );
 
-          // 1. Petición inicial para obtener el conteo total exacto sin descargar filas pesadas
-          const countRes = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=id&limit=1`, {
-            method: 'GET',
-            headers: {
-              ...HEADERS,
-              'Prefer': 'count=exact'
-            }
-          });
-
-          if (countRes.ok) {
-            const contentRange = countRes.headers.get('content-range'); // Formato esperado: "0-0/15420"
-            if (contentRange && contentRange.includes('/')) {
-              const parsedTotal = parseInt(contentRange.split('/')[1], 10);
-              if (!isNaN(parsedTotal)) totalRegistros = parsedTotal;
-            }
-          }
-
-          // 2. Bucle de descarga paginada de 1000 en 1000 (sin order=timestamp.desc en BD para evitar timeout)
-          let offset = 0;
           let historialCompleto = [];
+          let ultimoId = null;
 
           while (true) {
             if (boton) {
-              const etiquetaTotal = totalRegistros > 0 ? ` de ${totalRegistros}` : '';
-              boton.innerHTML = `⏳ Descargando (${historialCompleto.length}${etiquetaTotal})...`;
+              boton.innerHTML = `⏳ Descargando (${historialCompleto.length} registros)...`;
             }
 
-            const res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=${BATCH_SIZE}&offset=${offset}`, {
+            let url = `${SUPABASE_URL}/rest/v1/audit_trail?select=${COLUMNAS}&order=id.desc&limit=${BATCH_SIZE}`;
+
+            if (ultimoId !== null && ultimoId !== undefined) {
+              url += `&id=lt.${encodeURIComponent(ultimoId)}`;
+            }
+
+            const res = await fetch(url, {
               method: 'GET',
-              headers: HEADERS
+              headers: requestHeaders
             });
 
             if (!res.ok) {
-              throw new Error(`HTTP ${res.status} al descargar lote en offset=${offset}`);
+              const errDetalle = await res.text().catch(() => '');
+              throw new Error(`HTTP ${res.status} al descargar lote (${historialCompleto.length} acumulados)${errDetalle ? ': ' + errDetalle : ''}`);
             }
 
             const lote = await res.json();
             if (!Array.isArray(lote) || lote.length === 0) break;
 
             historialCompleto = historialCompleto.concat(lote);
-            offset += BATCH_SIZE;
+            ultimoId = lote[lote.length - 1].id;
 
-            if (lote.length < BATCH_SIZE) break;
-            if (totalRegistros > 0 && historialCompleto.length >= totalRegistros) break;
+            if (lote.length < BATCH_SIZE || ultimoId === null || ultimoId === undefined) break;
           }
 
           if (historialCompleto.length === 0) {
@@ -3474,27 +3464,19 @@ window.upsertNCEnSupabase = async function(nc) {
             return;
           }
 
-          // 3. Ordenar cronológicamente en memoria (más reciente primero) sin sobrecargar PostgreSQL
-          historialCompleto.sort((a, b) => {
-            const fa = new Date(a.timestamp || a.fecha || 0).getTime();
-            const fb = new Date(b.timestamp || b.fecha || 0).getTime();
-            return fb - fa;
-          });
-
           if (boton) {
             boton.innerHTML = `📊 Generando archivo (${historialCompleto.length} registros)...`;
           }
 
-          // 4. Formatear y generar el archivo Excel (.xlsx si SheetJS está activo, o .csv UTF-8)
           const filasFormateadas = historialCompleto.map((r, idx) => ({
             'N°': idx + 1,
-            'Fecha y Hora': r.timestamp || r.fecha || '',
-            'Usuario': r.usuario || r.usuario_nombre || r.actor || r.user || 'Sistema',
-            'Rol': r.rol || r.role || '',
-            'Módulo': r.modulo || r.module || 'General',
-            'Acción': r.accion || r.action || r.evento || '',
-            'Detalle': r.detalle || r.descripcion || r.details || '',
-            'ID Registro': r.id || r.hash || ''
+            'ID Registro': r.id ?? '',
+            'Fecha y Hora': r.timestamp || '',
+            'Usuario': r.usuario || 'Sistema',
+            'Acción': r.accion || '',
+            'Tabla Afectada': r.tabla_afectada || '',
+            'ID Entidad': r.registro_id || '',
+            'Motivo del Cambio': r.motivo_cambio || ''
           }));
 
           const fechaArchivo = new Date().toISOString().slice(0, 10);
@@ -3524,10 +3506,9 @@ window.upsertNCEnSupabase = async function(nc) {
           }
 
         } catch (err) {
-          console.error('Error en exportación paginada de Audit Trail:', err);
+          console.error('Error en exportación paginada (keyset) de Audit Trail:', err);
           mensajeAlerta = `⚠️ Error al descargar el historial desde Supabase: ${err.message}. Verifica tu conexión e intenta nuevamente.`;
         } finally {
-          // 5. Restaurar siempre el botón ANTES de lanzar cualquier alert() para que nunca quede pegado
           if (boton) {
             boton.disabled = false;
             boton.innerHTML = textoOriginal || '📊 Exportar Excel (100% Historial)';
