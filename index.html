@@ -2027,14 +2027,14 @@
 
       window.cargarAuditTrailDesdeSupabase = async function(legacyAuditBackup = []) {
         try {
-          let res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=timestamp.desc&limit=1000`, {
+          let res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=timestamp.desc&limit=500`, {
             method: 'GET',
             headers: HEADERS
           });
 
           // Reintento sin ordenamiento si hubiera conflicto con el identificador de columna
           if (!res.ok) {
-            res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=1000`, {
+            res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=500`, {
               method: 'GET',
               headers: HEADERS
             });
