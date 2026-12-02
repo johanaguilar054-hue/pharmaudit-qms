@@ -3408,129 +3408,134 @@ window.upsertNCEnSupabase = async function(nc) {
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
       };
   
-      // 1. Extractor paginado 100% GxP (evita el tope de 1,000 filas por petición de Supabase PostgREST)
-      window.obtenerAuditTrailCompletoGxP = async function(btnElement = null) {
+      // Exportación paginada 100% GxP (Conteo inicial + lotes de 1000 sin timeout en BD)
+      window.exportarAuditTrailExcel = async function(btnElement = null) {
         const boton = btnElement || (document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null);
-        const textoOriginal = boton ? boton.innerHTML : '';
+        const textoOriginal = boton ? boton.innerHTML : '📊 Exportar Excel (100% Historial)';
+        let mensajeAlerta = '';
 
         if (boton) {
           boton.disabled = true;
-          boton.innerHTML = '⏳ Descargando historial completo...';
+          boton.innerHTML = '⏳ Contando registros en Supabase...';
         }
 
         try {
           const BATCH_SIZE = 1000;
-          const MAX_RECORDS = 50000;
+          let totalRegistros = 0;
+
+          // 1. Petición inicial para obtener el conteo total exacto sin descargar filas pesadas
+          const countRes = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=id&limit=1`, {
+            method: 'GET',
+            headers: {
+              ...HEADERS,
+              'Prefer': 'count=exact'
+            }
+          });
+
+          if (countRes.ok) {
+            const contentRange = countRes.headers.get('content-range'); // Formato esperado: "0-0/15420"
+            if (contentRange && contentRange.includes('/')) {
+              const parsedTotal = parseInt(contentRange.split('/')[1], 10);
+              if (!isNaN(parsedTotal)) totalRegistros = parsedTotal;
+            }
+          }
+
+          // 2. Bucle de descarga paginada de 1000 en 1000 (sin order=timestamp.desc en BD para evitar timeout)
           let offset = 0;
           let historialCompleto = [];
-          let orderParam = 'timestamp.desc';
 
-          while (offset < MAX_RECORDS) {
-            const queryOrder = orderParam ? `&order=${orderParam}` : '';
-            let res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*${queryOrder}&limit=${BATCH_SIZE}&offset=${offset}`, {
+          while (true) {
+            if (boton) {
+              const etiquetaTotal = totalRegistros > 0 ? ` de ${totalRegistros}` : '';
+              boton.innerHTML = `⏳ Descargando (${historialCompleto.length}${etiquetaTotal})...`;
+            }
+
+            const res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=${BATCH_SIZE}&offset=${offset}`, {
               method: 'GET',
               headers: HEADERS
             });
 
-            // Reintento automático si la columna se llama created_at o si el ordenamiento da timeout
-            if (!res.ok && offset === 0) {
-              orderParam = 'created_at.desc';
-              res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&order=${orderParam}&limit=${BATCH_SIZE}&offset=${offset}`, {
-                method: 'GET',
-                headers: HEADERS
-              });
-            }
-            if (!res.ok && offset === 0) {
-              orderParam = '';
-              res = await fetch(`${SUPABASE_URL}/rest/v1/audit_trail?select=*&limit=${BATCH_SIZE}&offset=${offset}`, {
-                method: 'GET',
-                headers: HEADERS
-              });
-            }
-
             if (!res.ok) {
-              throw new Error(`HTTP ${res.status} al descargar lote (offset ${offset})`);
+              throw new Error(`HTTP ${res.status} al descargar lote en offset=${offset}`);
             }
 
             const lote = await res.json();
             if (!Array.isArray(lote) || lote.length === 0) break;
 
             historialCompleto = historialCompleto.concat(lote);
-            if (boton) {
-              boton.innerHTML = `⏳ Descargando (${historialCompleto.length} registros)...`;
-            }
+            offset += BATCH_SIZE;
 
             if (lote.length < BATCH_SIZE) break;
-            offset += BATCH_SIZE;
+            if (totalRegistros > 0 && historialCompleto.length >= totalRegistros) break;
           }
 
-          // Orden cronológico descendente garantizado en memoria
+          if (historialCompleto.length === 0) {
+            mensajeAlerta = 'No hay registros de Audit Trail disponibles en Supabase para exportar.';
+            return;
+          }
+
+          // 3. Ordenar cronológicamente en memoria (más reciente primero) sin sobrecargar PostgreSQL
           historialCompleto.sort((a, b) => {
-            const fa = new Date(a.timestamp || a.created_at || a.fecha || 0).getTime();
-            const fb = new Date(b.timestamp || b.created_at || b.fecha || 0).getTime();
+            const fa = new Date(a.timestamp || a.fecha || 0).getTime();
+            const fb = new Date(b.timestamp || b.fecha || 0).getTime();
             return fb - fa;
           });
 
-          return historialCompleto;
+          if (boton) {
+            boton.innerHTML = `📊 Generando archivo (${historialCompleto.length} registros)...`;
+          }
+
+          // 4. Formatear y generar el archivo Excel (.xlsx si SheetJS está activo, o .csv UTF-8)
+          const filasFormateadas = historialCompleto.map((r, idx) => ({
+            'N°': idx + 1,
+            'Fecha y Hora': r.timestamp || r.fecha || '',
+            'Usuario': r.usuario || r.usuario_nombre || r.actor || r.user || 'Sistema',
+            'Rol': r.rol || r.role || '',
+            'Módulo': r.modulo || r.module || 'General',
+            'Acción': r.accion || r.action || r.evento || '',
+            'Detalle': r.detalle || r.descripcion || r.details || '',
+            'ID Registro': r.id || r.hash || ''
+          }));
+
+          const fechaArchivo = new Date().toISOString().slice(0, 10);
+
+          if (typeof XLSX !== 'undefined' && XLSX.utils) {
+            const ws = XLSX.utils.json_to_sheet(filasFormateadas);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Audit_Trail_GxP');
+            XLSX.writeFile(wb, `Audit_Trail_Completo_GxP_${fechaArchivo}.xlsx`);
+          } else {
+            const headers = Object.keys(filasFormateadas[0]);
+            const csvRows = [
+              headers.join(';'),
+              ...filasFormateadas.map(row =>
+                headers.map(h => `"${String(row[h] ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`).join(';')
+              )
+            ];
+            const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `Audit_Trail_Completo_GxP_${fechaArchivo}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+          }
+
         } catch (err) {
-          console.error('Error descargando Audit Trail completo desde Supabase:', err);
-          alert('⚠️ No se pudo descargar el 100% desde Supabase. Se exportará el respaldo local disponible.');
-          return Array.isArray(window.cachedAuditTrail) ? [...window.cachedAuditTrail] : [];
+          console.error('Error en exportación paginada de Audit Trail:', err);
+          mensajeAlerta = `⚠️ Error al descargar el historial desde Supabase: ${err.message}. Verifica tu conexión e intenta nuevamente.`;
         } finally {
+          // 5. Restaurar siempre el botón ANTES de lanzar cualquier alert() para que nunca quede pegado
           if (boton) {
             boton.disabled = false;
-            boton.innerHTML = textoOriginal;
+            boton.innerHTML = textoOriginal || '📊 Exportar Excel (100% Historial)';
+          }
+          if (mensajeAlerta) {
+            setTimeout(() => alert(mensajeAlerta), 50);
           }
         }
-      };
-
-      // 2. Exportación 100% Audit Trail a Excel
-      window.exportarAuditTrailExcel = async function(btnElement = null) {
-        const registros = await window.obtenerAuditTrailCompletoGxP(btnElement);
-        if (!registros || registros.length === 0) {
-          alert('No hay registros de Audit Trail disponibles para exportar.');
-          return;
-        }
-
-        const filasFormateadas = registros.map((r, idx) => ({
-          'N°': idx + 1,
-          'Fecha y Hora': r.timestamp || r.created_at || r.fecha || '',
-          'Usuario': r.usuario || r.usuario_nombre || r.actor || r.user || 'Sistema',
-          'Rol': r.rol || r.role || '',
-          'Módulo': r.modulo || r.module || 'General',
-          'Acción': r.accion || r.action || r.evento || '',
-          'Detalle': r.detalle || r.descripcion || r.details || '',
-          'ID Registro': r.id || r.hash || ''
-        }));
-
-        const fechaArchivo = new Date().toISOString().slice(0, 10);
-
-        // Si SheetJS (XLSX) ya está incluido en el proyecto, genera .xlsx nativo
-        if (typeof XLSX !== 'undefined' && XLSX.utils) {
-          const ws = XLSX.utils.json_to_sheet(filasFormateadas);
-          const wb = XLSX.utils.book_new();
-          XLSX.utils.book_append_sheet(wb, ws, 'Audit_Trail_GxP');
-          XLSX.writeFile(wb, `Audit_Trail_Completo_GxP_${fechaArchivo}.xlsx`);
-          return;
-        }
-
-        // Fallback nativo sin librerías externas: CSV UTF-8 con BOM y separador ';' (abre directo en Excel con tildes intactas)
-        const headers = Object.keys(filasFormateadas[0]);
-        const csvRows = [
-          headers.join(';'),
-          ...filasFormateadas.map(row =>
-            headers.map(h => `"${String(row[h] ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`).join(';')
-          )
-        ];
-        const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `Audit_Trail_Completo_GxP_${fechaArchivo}.csv`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
       };
   
       window.abrirModalNuevaVersion = function() {
