@@ -2958,6 +2958,7 @@
       window.sincronizarMetrologiaInfraConSupabase = async function() {
         const eqRows = (window.cachedEquipos || []).map(e => ({
           id: String(e.id),
+          codigo: String(e.tag || e.codigo || 'SIN-TAG').trim(),
           tag: String(e.tag || 'SIN-TAG'),
           nombre: String(e.nombre || 'Equipo GxP'),
           tipo: e.tipo || 'Instrumento',
@@ -4394,6 +4395,7 @@ window.upsertNCEnSupabase = async function(nc) {
   
         const eqObj = {
           id: editId || `EQ-${Date.now()}`,
+          codigo: tag,
           tag: tag,
           nombre: nombre,
           tipo: document.getElementById('eqTipo').value,
