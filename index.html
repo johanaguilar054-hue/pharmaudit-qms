@@ -2956,11 +2956,18 @@
       };
 
       window.sincronizarMetrologiaInfraConSupabase = async function() {
-        const eqRows = (window.cachedEquipos || []).map(e => ({
-          id: String(e.id),
-          codigo: String(e.tag || e.codigo || 'SIN-TAG').trim(),
-          tag: String(e.tag || 'SIN-TAG'),
-          nombre: String(e.nombre || 'Equipo GxP'),
+        const eqRows = (window.cachedEquipos || []).map(e => {
+          const rawId = String(e.id || Date.now());
+          const existingTag = String(e.tag || e.codigo || '').trim();
+          const uniqueTag = (existingTag && existingTag !== 'SIN-TAG')
+            ? existingTag
+            : `SIN-TAG-${rawId.slice(-4)}`;
+
+          return {
+            id: rawId,
+            codigo: uniqueTag,
+            tag: uniqueTag,
+            nombre: String(e.nombre || 'Equipo GxP'),
           tipo: e.tipo || 'Instrumento',
           criticidad: e.criticidad || 'Crítico',
           fabricante: e.fabricante || null,
@@ -2981,7 +2988,8 @@
           fecha_proximo_maint: e.fechaProximoMaint || null,
           adjunto_url: e.adjuntoUrl || null,
           metadata_gxp: e
-        }));
+        };
+        });
 
         const calRows = (window.cachedCalibraciones || []).map(c => ({
           id: String(c.id),
@@ -3092,31 +3100,38 @@
           if (resEq.ok) {
             const rows = await resEq.json();
             if (Array.isArray(rows) && rows.length > 0) {
-              window.cachedEquipos = rows.map(r => ({
-                ...(r.metadata_gxp || {}),
-                id: String(r.id),
-                tag: r.tag || r.metadata_gxp?.tag || 'SIN-TAG',
-                nombre: r.nombre || r.metadata_gxp?.nombre || 'Equipo GxP',
-                tipo: r.tipo || r.metadata_gxp?.tipo || 'Instrumento',
-                criticidad: r.criticidad || r.metadata_gxp?.criticidad || 'Crítico',
-                fabricante: r.fabricante || r.metadata_gxp?.fabricante || '',
-                modelo: r.modelo || r.metadata_gxp?.modelo || '',
-                serie: r.serie || r.metadata_gxp?.serie || '',
-                areaId: r.area_id || r.metadata_gxp?.areaId || '',
-                procesoId: r.proceso_id || r.metadata_gxp?.procesoId || '',
-                ubicacion: r.ubicacion || r.metadata_gxp?.ubicacion || '',
-                responsable: r.responsable || r.metadata_gxp?.responsable || '',
-                estado: r.estado || r.metadata_gxp?.estado || 'Operativo',
-                requiereCalibracion: r.requiere_calibracion !== undefined ? !!r.requiere_calibracion : !!r.metadata_gxp?.requiereCalibracion,
-                intervaloCalMonths: r.intervalo_cal_months || r.metadata_gxp?.intervaloCalMonths || 6,
-                fechaUltimaCal: r.fecha_ultima_cal || r.metadata_gxp?.fechaUltimaCal || '',
-                fechaProximaCal: r.fecha_proxima_cal || r.metadata_gxp?.fechaProximaCal || '',
-                requiereMantenimiento: r.requiere_mantenimiento !== undefined ? !!r.requiere_mantenimiento : !!r.metadata_gxp?.requiereMantenimiento,
-                intervaloMantenimientoMonths: r.intervalo_maint_months || r.metadata_gxp?.intervaloMantenimientoMonths || 12,
-                fechaUltimoMaint: r.fecha_ultimo_maint || r.metadata_gxp?.fechaUltimoMaint || '',
-                fechaProximoMaint: r.fecha_proximo_maint || r.metadata_gxp?.fechaProximoMaint || '',
-                adjuntoUrl: r.adjunto_url || r.metadata_gxp?.adjuntoUrl || null
-              }));
+              window.cachedEquipos = rows.map(row => {
+                const meta = row.metadata_gxp || {};
+                const realTag = (row.tag && row.tag !== 'SIN-TAG')
+                  ? row.tag
+                  : (row.codigo || meta.tag || meta.codigo || row.tag || 'SIN-TAG');
+                return {
+                  ...meta,
+                  id: String(row.id),
+                  tag: String(realTag).trim(),
+                  codigo: String(row.codigo || meta.codigo || realTag).trim(),
+                  nombre: row.nombre || meta.nombre || 'Equipo GxP',
+                  tipo: row.tipo || meta.tipo || 'Instrumento',
+                  criticidad: row.criticidad || meta.criticidad || 'Crítico',
+                  fabricante: row.fabricante || meta.fabricante || '',
+                  modelo: row.modelo || meta.modelo || '',
+                  serie: row.serie || meta.serie || '',
+                  areaId: row.area_id || meta.areaId || '',
+                  procesoId: row.proceso_id || meta.procesoId || '',
+                  ubicacion: row.ubicacion || meta.ubicacion || '',
+                  responsable: row.responsable || meta.responsable || '',
+                  estado: row.estado || meta.estado || 'Operativo',
+                  requiereCalibracion: row.requiere_calibracion !== undefined ? !!row.requiere_calibracion : !!meta.requiereCalibracion,
+                  intervaloCalMonths: row.intervalo_cal_months || meta.intervaloCalMonths || 6,
+                  fechaUltimaCal: row.fecha_ultima_cal || meta.fechaUltimaCal || '',
+                  fechaProximaCal: row.fecha_proxima_cal || meta.fechaProximaCal || '',
+                  requiereMantenimiento: row.requiere_mantenimiento !== undefined ? !!row.requiere_mantenimiento : !!meta.requiereMantenimiento,
+                  intervaloMantenimientoMonths: row.intervalo_maint_months || meta.intervaloMantenimientoMonths || 12,
+                  fechaUltimoMaint: row.fecha_ultimo_maint || meta.fechaUltimoMaint || '',
+                  fechaProximoMaint: row.fecha_proximo_maint || meta.fechaProximoMaint || '',
+                  adjuntoUrl: row.adjunto_url || meta.adjuntoUrl || null
+                };
+              });
             } else if (legacyEquipos.length > 0) {
               window.cachedEquipos = legacyEquipos.map((e, idx) => ({
                 ...e,
