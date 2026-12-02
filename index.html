@@ -2930,6 +2930,297 @@
       window.cachedUsuarios = [ { id: 1, empleadoId: 1, correo: 'j.aguilar@pharmor.com.co', password: '123', rolesIds: ['rol_admin'], areasAsignadas: ['ar_qa', 'ar_qc', 'ar_prod'], estado: 'Activo' } ];
       window.cachedDocs = []; window.cachedCopias = []; window.cachedObsoletos = []; window.auditTrailLogs = [];
   
+      // ==========================================
+      // ADAPTADOR RELACIONAL: METROLOGÍA, EQUIPOS, INFRAESTRUCTURA Y TICKETS
+      // ==========================================
+      window.upsertLoteRelacional = async function(tabla, registros) {
+        if (!Array.isArray(registros) || registros.length === 0) return true;
+        const unicos = Array.from(new Map(registros.filter(r => r && r.id).map(r => [String(r.id), r])).values());
+        if (unicos.length === 0) return true;
+
+        try {
+          const res = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?on_conflict=id`, {
+            method: 'POST',
+            headers: { ...HEADERS, 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+            body: JSON.stringify(unicos)
+          });
+          if (!res.ok) {
+            console.warn(`Supabase ${tabla} upsert warning (${res.status}):`, await res.text());
+            return false;
+          }
+          return true;
+        } catch (err) {
+          console.warn(`Error de red sincronizando ${tabla}:`, err);
+          return false;
+        }
+      };
+
+      window.sincronizarMetrologiaInfraConSupabase = async function() {
+        const eqRows = (window.cachedEquipos || []).map(e => ({
+          id: String(e.id),
+          tag: String(e.tag || 'SIN-TAG'),
+          nombre: String(e.nombre || 'Equipo GxP'),
+          tipo: e.tipo || 'Instrumento',
+          criticidad: e.criticidad || 'Crítico',
+          fabricante: e.fabricante || null,
+          modelo: e.modelo || null,
+          serie: e.serie || null,
+          area_id: e.areaId || null,
+          proceso_id: e.procesoId || null,
+          ubicacion: e.ubicacion || null,
+          responsable: e.responsable || null,
+          estado: e.estado || 'Operativo',
+          requiere_calibracion: !!e.requiereCalibracion,
+          intervalo_cal_months: parseInt(e.intervaloCalMonths, 10) || 6,
+          fecha_ultima_cal: e.fechaUltimaCal || null,
+          fecha_proxima_cal: e.fechaProximaCal || null,
+          requiere_mantenimiento: !!e.requiereMantenimiento,
+          intervalo_maint_months: parseInt(e.intervaloMantenimientoMonths, 10) || 12,
+          fecha_ultimo_maint: e.fechaUltimoMaint || null,
+          fecha_proximo_maint: e.fechaProximoMaint || null,
+          adjunto_url: e.adjuntoUrl || null,
+          metadata_gxp: e
+        }));
+
+        const calRows = (window.cachedCalibraciones || []).map(c => ({
+          id: String(c.id),
+          equipo_id: String(c.equipoId || ''),
+          fecha: c.fecha || '',
+          realizada_por: c.realizadaPor || null,
+          as_found: c.asFound || null,
+          as_left: c.asLeft || null,
+          estandares: c.estandares || null,
+          resultado: c.resultado || null,
+          certificado_url: c.certificadoUrl || null,
+          observaciones: c.observaciones || null,
+          proxima_fecha: c.proximaFecha || null,
+          firmada_por: c.firmadaPor || null,
+          metadata_gxp: c
+        }));
+
+        const mntRows = (window.cachedMantenimientos || []).map(m => ({
+          id: String(m.id),
+          equipo_id: String(m.equipoId || ''),
+          tipo: m.tipo || null,
+          estado: m.estado || null,
+          fecha_programada: m.fechaProgramada || null,
+          fecha_ejecucion: m.fechaEjecucion || null,
+          realizado_por: m.realizadoPor || null,
+          tiempo_paro: parseFloat(m.tiempoParo) || 0,
+          causa_falla: m.causaFalla || null,
+          repuestos: m.repuestos || null,
+          observaciones: m.observaciones || null,
+          fotos_urls: Array.isArray(m.fotosUrls) ? m.fotosUrls : [],
+          metadata_gxp: m
+        }));
+
+        const infRows = (window.cachedInfraestructura || []).map(i => ({
+          id: String(i.id),
+          codigo: String(i.codigo || i.id),
+          area_id: i.areaId || null,
+          nombre: String(i.nombre || 'Infraestructura'),
+          ubicacion: i.ubicacion || null,
+          frecuencia_months: parseInt(i.frecuenciaMonths, 10) || 6,
+          fecha_ultimo_maint: i.fechaUltimoMaint || null,
+          estado: i.estado || 'Operativo',
+          metadata_gxp: i
+        }));
+
+        const mntInfRows = (window.cachedMantenimientosInfra || []).map(mi => ({
+          id: String(mi.id),
+          infra_id: String(mi.infraId || ''),
+          tipo: mi.tipo || null,
+          estado: mi.estado || null,
+          fecha: mi.fecha || null,
+          tecnico: mi.tecnico || null,
+          detalles: mi.detalles || null,
+          fotos_urls: Array.isArray(mi.fotosUrls) ? mi.fotosUrls : [],
+          metadata_gxp: mi
+        }));
+
+        const tktRows = (window.cachedTicketsMantenimiento || []).map(t => ({
+          id: String(t.id),
+          consecutivo: t.consecutivo || t.id,
+          tipo_activo: t.tipoActivo || t.tipo || null,
+          activo_id: t.activoId || t.equipoId || t.infraId || null,
+          solicitante: t.solicitante || null,
+          tecnico_asignado: t.tecnico || t.asignadoA || null,
+          descripcion: t.descripcion || null,
+          solucion: t.solucion || null,
+          estado: t.estado || 'Abierto',
+          firmado_por: t.firmadoPor || null,
+          metadata_gxp: t
+        }));
+
+        await Promise.all([
+          window.upsertLoteRelacional('equipos', eqRows),
+          window.upsertLoteRelacional('calibraciones', calRows),
+          window.upsertLoteRelacional('mantenimientos', mntRows),
+          window.upsertLoteRelacional('infraestructura', infRows),
+          window.upsertLoteRelacional('mantenimientos_infraestructura', mntInfRows),
+          window.upsertLoteRelacional('tickets_mantenimiento', tktRows)
+        ]);
+      };
+
+      window.cargarMetrologiaInfraDesdeSupabase = async function() {
+        try {
+          const [resEq, resCal, resMnt, resInf, resMntInf, resTkt] = await Promise.all([
+            fetch(`${SUPABASE_URL}/rest/v1/equipos?select=*&order=created_at.asc`, { headers: HEADERS }),
+            fetch(`${SUPABASE_URL}/rest/v1/calibraciones?select=*&order=created_at.desc`, { headers: HEADERS }),
+            fetch(`${SUPABASE_URL}/rest/v1/mantenimientos?select=*&order=created_at.desc`, { headers: HEADERS }),
+            fetch(`${SUPABASE_URL}/rest/v1/infraestructura?select=*&order=created_at.asc`, { headers: HEADERS }),
+            fetch(`${SUPABASE_URL}/rest/v1/mantenimientos_infraestructura?select=*&order=created_at.desc`, { headers: HEADERS }),
+            fetch(`${SUPABASE_URL}/rest/v1/tickets_mantenimiento?select=*&order=created_at.desc`, { headers: HEADERS })
+          ]);
+
+          let huboMigracionInicial = false;
+
+          if (resEq.ok) {
+            const rows = await resEq.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedEquipos = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                tag: r.tag,
+                nombre: r.nombre,
+                tipo: r.tipo,
+                criticidad: r.criticidad,
+                fabricante: r.fabricante || '',
+                modelo: r.modelo || '',
+                serie: r.serie || '',
+                areaId: r.area_id || '',
+                procesoId: r.proceso_id || '',
+                ubicacion: r.ubicacion || '',
+                responsable: r.responsable || '',
+                estado: r.estado || 'Operativo',
+                requiereCalibracion: !!r.requiere_calibracion,
+                intervaloCalMonths: r.intervalo_cal_months || 6,
+                fechaUltimaCal: r.fecha_ultima_cal || '',
+                fechaProximaCal: r.fecha_proxima_cal || '',
+                requiereMantenimiento: !!r.requiere_mantenimiento,
+                intervaloMantenimientoMonths: r.intervalo_maint_months || 12,
+                fechaUltimoMaint: r.fecha_ultimo_maint || '',
+                fechaProximoMaint: r.fecha_proximo_maint || '',
+                adjuntoUrl: r.adjunto_url || null
+              }));
+            } else if ((window.cachedEquipos || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (resCal.ok) {
+            const rows = await resCal.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedCalibraciones = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                equipoId: r.equipo_id,
+                fecha: r.fecha,
+                realizadaPor: r.realizada_por || '',
+                asFound: r.as_found || '',
+                asLeft: r.as_left || '',
+                estandares: r.estandares || '',
+                resultado: r.resultado || '',
+                certificadoUrl: r.certificado_url || null,
+                observaciones: r.observaciones || '',
+                proximaFecha: r.proxima_fecha || '',
+                firmadaPor: r.firmada_por || ''
+              }));
+            } else if ((window.cachedCalibraciones || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (resMnt.ok) {
+            const rows = await resMnt.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedMantenimientos = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                equipoId: r.equipo_id,
+                tipo: r.tipo || '',
+                estado: r.estado || '',
+                fechaProgramada: r.fecha_programada || '',
+                fechaEjecucion: r.fecha_ejecucion || '',
+                realizadoPor: r.realizado_por || '',
+                tiempoParo: Number(r.tiempo_paro) || 0,
+                causaFalla: r.causa_falla || '',
+                repuestos: r.repuestos || '',
+                observaciones: r.observaciones || '',
+                fotosUrls: Array.isArray(r.fotos_urls) ? r.fotos_urls : []
+              }));
+            } else if ((window.cachedMantenimientos || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (resInf.ok) {
+            const rows = await resInf.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedInfraestructura = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                codigo: r.codigo,
+                areaId: r.area_id || '',
+                nombre: r.nombre,
+                ubicacion: r.ubicacion || '',
+                frecuenciaMonths: r.frecuencia_months || 6,
+                fechaUltimoMaint: r.fecha_ultimo_maint || '',
+                estado: r.estado || 'Operativo'
+              }));
+            } else if ((window.cachedInfraestructura || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (resMntInf.ok) {
+            const rows = await resMntInf.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedMantenimientosInfra = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                infraId: r.infra_id,
+                tipo: r.tipo || '',
+                estado: r.estado || '',
+                fecha: r.fecha || '',
+                tecnico: r.tecnico || '',
+                detalles: r.detalles || '',
+                fotosUrls: Array.isArray(r.fotos_urls) ? r.fotos_urls : []
+              }));
+            } else if ((window.cachedMantenimientosInfra || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (resTkt.ok) {
+            const rows = await resTkt.json();
+            if (Array.isArray(rows) && rows.length > 0) {
+              window.cachedTicketsMantenimiento = rows.map(r => ({
+                ...(r.metadata_gxp || {}),
+                id: r.id,
+                consecutivo: r.consecutivo || r.id,
+                tipoActivo: r.tipo_activo || 'Equipo',
+                activoId: r.activo_id || '',
+                solicitante: r.solicitante || '',
+                tecnico: r.tecnico_asignado || '',
+                descripcion: r.descripcion || '',
+                solucion: r.solucion || '',
+                estado: r.estado || 'Abierto',
+                firmadoPor: r.firmado_por || ''
+              }));
+            } else if ((window.cachedTicketsMantenimiento || []).length > 0) {
+              huboMigracionInicial = true;
+            }
+          }
+
+          if (huboMigracionInicial) {
+            await window.sincronizarMetrologiaInfraConSupabase();
+          }
+        } catch (err) {
+          console.warn('Error cargando Metrología/Infraestructura desde Supabase:', err);
+        }
+      };
+      
       // DATOS MAESTROS DE METROLOGÍA, EQUIPOS E INFRAESTRUCTURA
       window.cachedEquipos = [];
       window.cachedCalibraciones = [];
@@ -3062,11 +3353,14 @@ window.saveData = function(inmediato = false) {
           body: JSON.stringify({ id: 1, app_data: dbState })
         });
 
-        if (typeof window.sincronizarEstructuraYDocumentosConSupabase === 'function') {
+       if (typeof window.sincronizarEstructuraYDocumentosConSupabase === 'function') {
           await window.sincronizarEstructuraYDocumentosConSupabase();
         }
         if (typeof window.sincronizarQMSConSupabase === 'function') {
           await window.sincronizarQMSConSupabase();
+        }
+        if (typeof window.sincronizarMetrologiaInfraConSupabase === 'function') {
+          await window.sincronizarMetrologiaInfraConSupabase();
         }
 
         if (res.ok) {
@@ -3258,6 +3552,7 @@ window.upsertNCEnSupabase = async function(nc) {
           await window.cargarFirmasPart11DesdeSupabase();
           await window.cargarAreasProcesosDocsDesdeSupabase(dbState);
           await window.cargarQMSDesdeSupabase();
+          await window.cargarMetrologiaInfraDesdeSupabase();
         } catch(e) {
           console.error("Accediendo en modo local por fallo de red:", e);
         } finally {
