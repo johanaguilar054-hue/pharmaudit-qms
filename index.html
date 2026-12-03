@@ -425,6 +425,7 @@
                     <th class="p-2 border">Próxima Calib.</th>
                     <th class="p-2 border text-center">Certificado</th>
                     <th class="p-2 border text-center">Firma Part 11</th>
+                    <th class="p-2 border text-center">Acciones</th>
                   </tr>
                 </thead>
                 <tbody id="table-calibraciones" class="divide-y divide-slate-100"></tbody>
@@ -955,13 +956,14 @@
       </div>
     </div>
   
-    <!-- MODAL: REGISTRAR CALIBRACIÓN -->
+  <!-- MODAL: REGISTRAR / EDITAR CALIBRACIÓN -->
     <div id="modalCalibracion" class="modal-backdrop fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4 z-50">
       <div class="bg-white rounded-xl max-w-lg w-full p-5 border shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto">
         <div class="border-b pb-2 flex justify-between items-center">
-          <h3 class="font-bold text-sm text-cyan-900">📐 Registrar Calibración &amp; Firma Part 11</h3>
+          <h3 id="modalCalibracionTitle" class="font-bold text-sm text-cyan-900">📐 Registrar Calibración &amp; Firma Part 11</h3>
           <button onclick="window.toggleModal('modalCalibracion', false)" class="text-slate-400 font-bold text-lg">✕</button>
         </div>
+        <input type="hidden" id="calEditId" value="">
         <div class="space-y-3">
           <div>
             <label class="block font-semibold mb-1">Equipo a Calibrar *</label>
@@ -991,7 +993,7 @@
   
           <!-- Firma Integrada 21 CFR Part 11 -->
           <div class="border-t pt-3 space-y-2 bg-slate-50 p-3 rounded-lg border">
-            <div class="font-bold text-slate-800 text-[11px]">✍️ Autenticación Electrónica Requerida (Part 11)</div>
+            <div id="calFirmaSectionTitle" class="font-bold text-slate-800 text-[11px]">✍️ Autenticación Electrónica Requerida (Part 11)</div>
             <div class="grid grid-cols-2 gap-2">
               <div><label class="block mb-1">Correo Administrador/Metrólogo</label><input type="email" id="calUserEmail" class="w-full p-1.5 border rounded font-mono" /></div>
               <div>
@@ -1008,11 +1010,24 @@
         </div>
         <div class="flex justify-end space-x-2 pt-3 border-t">
           <button type="button" onclick="window.toggleModal('modalCalibracion', false)" class="px-3 py-1.5 border rounded cursor-pointer">Cancelar</button>
-          <button type="button" onclick="window.guardarCalibracionCompleta()" class="px-4 py-1.5 bg-cyan-600 text-white rounded font-bold shadow cursor-pointer">Firmar &amp; Registrar Calibración</button>
+          <button type="button" id="btnGuardarCalibracion" onclick="window.guardarCalibracionCompleta()" class="px-4 py-1.5 bg-cyan-600 text-white rounded font-bold shadow cursor-pointer">Firmar &amp; Registrar Calibración</button>
         </div>
       </div>
     </div>
-  
+
+    <!-- MODAL: VER DETALLE DE CALIBRACIÓN -->
+    <div id="modalVerDetalleCalibracion" class="modal-backdrop fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4 z-50">
+      <div class="bg-white rounded-xl max-w-2xl w-full p-5 border shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto">
+        <div class="border-b pb-2 flex justify-between items-center">
+          <h3 class="font-bold text-sm text-cyan-900" id="viewCalibTitle">📐 Detalle de Calibración</h3>
+          <button type="button" onclick="window.toggleModal('modalVerDetalleCalibracion', false)" class="text-slate-400 font-bold text-lg cursor-pointer">✕</button>
+        </div>
+        <div id="viewCalibBody" class="space-y-3"></div>
+        <div class="flex justify-end pt-3 border-t">
+          <button type="button" onclick="window.toggleModal('modalVerDetalleCalibracion', false)" class="px-4 py-1.5 bg-slate-800 text-white rounded font-bold cursor-pointer">Cerrar</button>
+        </div>
+      </div>
+    </div>  
     <!-- MODAL: REGISTRAR MANTENIMIENTO EQUIPOS -->
     <div id="modalMantenimiento" class="modal-backdrop fixed inset-0 bg-slate-900/60 backdrop-blur-sm items-center justify-center p-4 z-50">
       <div class="bg-white rounded-xl max-w-lg w-full p-5 border shadow-2xl space-y-4 text-xs max-h-[90vh] overflow-y-auto">
@@ -3148,29 +3163,39 @@
             window.cachedEquipos = legacyEquipos;
           }
 
-          // 2. CALIBRACIONES
+          // 2. CALIBRACIONES (Mapeo resiliente Supabase snake_case / alias históricos / metadata_gxp / erp_state)
           const legacyCalibs = Array.isArray(legacyState.calibraciones) && legacyState.calibraciones.length > 0
             ? legacyState.calibraciones
             : (window.cachedCalibraciones || []);
+          const legacyCalMap = new Map(legacyCalibs.map(lc => [String(lc.id), lc]));
 
           if (resCal.ok) {
             const rows = await resCal.json();
             if (Array.isArray(rows) && rows.length > 0) {
-              window.cachedCalibraciones = rows.map(r => ({
-                ...(r.metadata_gxp || {}),
-                id: String(r.id),
-                equipoId: String(r.equipo_id || r.metadata_gxp?.equipoId || ''),
-                fecha: r.fecha || r.metadata_gxp?.fecha || '',
-                realizadaPor: r.realizada_por || r.metadata_gxp?.realizadaPor || '',
-                asFound: r.as_found || r.metadata_gxp?.asFound || '',
-                asLeft: r.as_left || r.metadata_gxp?.asLeft || '',
-                estandares: r.estandares || r.metadata_gxp?.estandares || '',
-                resultado: r.resultado || r.metadata_gxp?.resultado || '',
-                certificadoUrl: r.certificado_url || r.metadata_gxp?.certificadoUrl || null,
-                observaciones: r.observaciones || r.metadata_gxp?.observaciones || '',
-                proximaFecha: r.proxima_fecha || r.metadata_gxp?.proximaFecha || '',
-                firmadaPor: r.firmada_por || r.metadata_gxp?.firmadaPor || ''
-              }));
+              window.cachedCalibraciones = rows.map(r => {
+                const meta = (r.metadata_gxp && typeof r.metadata_gxp === 'object') ? r.metadata_gxp : {};
+                const leg = legacyCalMap.get(String(r.id)) || {};
+                const firmaAudit = (window.cachedFirmasPart11 || []).find(f =>
+                  f.tabla_referencia === 'calibraciones' && String(f.registro_id) === String(r.id)
+                );
+
+                return {
+                  ...leg,
+                  ...meta,
+                  id: String(r.id),
+                  equipoId: String(r.equipo_id || r.equipoId || meta.equipoId || leg.equipoId || ''),
+                  fecha: r.fecha || r.fecha_ejecucion || r.fecha_calibracion || meta.fecha || meta.fechaEjecucion || leg.fecha || '',
+                  realizadaPor: r.realizada_por || r.ejecutado_por || r.tecnico || r.proveedor || meta.realizadaPor || meta.ejecutadoPor || leg.realizadaPor || '',
+                  asFound: r.as_found || r.lecturas_as_found || r.lectura_as_found || meta.asFound || leg.asFound || '',
+                  asLeft: r.as_left || r.lecturas_as_left || r.lectura_as_left || meta.asLeft || leg.asLeft || '',
+                  estandares: r.estandares || r.patrones || r.estandares_utilizados || meta.estandares || leg.estandares || '',
+                  resultado: r.resultado || r.dictamen || r.estado_resultado || meta.resultado || leg.resultado || '',
+                  certificadoUrl: r.certificado_url || r.certificado_pdf || r.archivo_url || meta.certificadoUrl || leg.certificadoUrl || null,
+                  observaciones: r.observaciones || r.notas || meta.observaciones || leg.observaciones || '',
+                  proximaFecha: r.proxima_fecha || r.proxima_calibracion || r.fecha_proxima || meta.proximaFecha || leg.proximaFecha || '',
+                  firmadaPor: r.firmada_por || r.firma_tecnico || r.firmado_por || meta.firmadaPor || meta.firma_tecnico || leg.firmadaPor || (firmaAudit ? firmaAudit.usuario_nombre : '')
+                };
+              });
             } else if (legacyCalibs.length > 0) {
               window.cachedCalibraciones = legacyCalibs;
               huboMigracionInicial = true;
@@ -3178,7 +3203,6 @@
           } else if (legacyCalibs.length > 0) {
             window.cachedCalibraciones = legacyCalibs;
           }
-
           // 3. MANTENIMIENTOS
           const legacyMaints = Array.isArray(legacyState.mantenimientos) && legacyState.mantenimientos.length > 0
             ? legacyState.mantenimientos
@@ -4104,11 +4128,47 @@ window.upsertNCEnSupabase = async function(nc) {
   
         // Render Calibraciones
         document.getElementById('table-calibraciones').innerHTML = calibraciones.length ? calibraciones.map(c => {
-          const eq = equipos.find(e => e.id === c.equipoId);
-          const resBadge = c.resultado === 'Conforme' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-rose-100 text-rose-800 border-rose-300 font-bold';
-          const certBtn = c.certificadoUrl ? `<button onclick="window.viewDocBase64('${c.certificadoUrl}')" class="bg-cyan-50 border px-2 py-0.5 rounded font-bold text-cyan-800">📄 Cert</button>` : `<span class="text-slate-400">Sin Cert.</span>`;
-          return `<tr class="hover:bg-slate-50"><td class="p-2 border font-bold text-slate-700">${c.id}</td><td class="p-2 border font-bold text-cyan-800">${eq ? eq.tag + ' - ' + eq.nombre : c.equipoId}</td><td class="p-2 border">${c.fecha}</td><td class="p-2 border font-sans">${c.realizadaPor}</td><td class="p-2 border"><span class="${resBadge} px-2 py-0.5 rounded text-[10px] border">${c.resultado}</span></td><td class="p-2 border font-mono">${c.proximaFecha}</td><td class="p-2 border text-center">${certBtn}</td><td class="p-2 border text-center font-sans text-[11px] text-cyan-800 font-bold">✍️ ${c.firmadaPor || 'Part 11'}</td></tr>`;
-        }).join('') : `<tr><td colspan="8" class="p-4 text-center text-slate-400">Sin calibraciones registradas.</td></tr>`;
+          const eq = equipos.find(e =>
+            String(e.id) === String(c.equipoId) ||
+            String(e.tag || '').trim() === String(c.equipoId || '').trim() ||
+            String(e.codigo || '').trim() === String(c.equipoId || '').trim()
+          );
+          const resultadoVal = (c.resultado || '').trim();
+          let resBadge = 'bg-slate-100 text-slate-600 border-slate-300';
+          if (resultadoVal === 'Conforme') resBadge = 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold';
+          else if (resultadoVal === 'OOT') resBadge = 'bg-rose-100 text-rose-800 border-rose-300 font-bold';
+
+          const certBtn = c.certificadoUrl
+            ? `<button type="button" onclick="window.viewDocBase64('${c.certificadoUrl}')" class="bg-cyan-50 hover:bg-cyan-100 border border-cyan-300 px-2 py-0.5 rounded font-bold text-cyan-800 cursor-pointer">📄 Cert</button>`
+            : `<span class="text-slate-400">Sin Cert.</span>`;
+
+          const firmaAplicada = (c.firmadaPor || c.firma_tecnico || c.firmado_por || '').trim();
+          const estaFirmada = Boolean(firmaAplicada);
+          const safeId = String(c.id || '').replace(/'/g, "\\'");
+
+          const firmaHtml = estaFirmada
+            ? `<span class="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded text-[10px] font-bold cursor-not-allowed select-none" title="Registro bloqueado por Firma 21 CFR Part 11: ${firmaAplicada}"><span>🔒</span><span>Firmado (${firmaAplicada})</span></span>`
+            : `<button type="button" onclick="window.iniciarFirmaCalibracion('${safeId}')" class="bg-cyan-600 hover:bg-cyan-700 text-white px-2.5 py-1 rounded text-[10px] font-bold shadow-xs cursor-pointer" title="Aplicar Firma Electrónica 21 CFR Part 11">✍️ Firmar Part 11</button>`;
+
+          const btnEditarHtml = !estaFirmada
+            ? `<button type="button" onclick="window.abrirModalEditarCalibracion('${safeId}')" class="bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 px-2 py-1 rounded text-[10px] font-bold cursor-pointer" title="Editar Calibración (Sin Firma Part 11)">✏️</button>`
+            : '';
+
+          return `<tr class="hover:bg-slate-50">
+            <td class="p-2 border font-mono font-bold text-slate-700">${c.id}</td>
+            <td class="p-2 border font-bold text-cyan-800">${eq ? eq.tag + ' - ' + eq.nombre : (c.equipoId || 'N/A')}</td>
+            <td class="p-2 border font-mono">${c.fecha || '-'}</td>
+            <td class="p-2 border font-sans">${c.realizadaPor || '-'}</td>
+            <td class="p-2 border"><span class="${resBadge} px-2 py-0.5 rounded text-[10px] border">${resultadoVal || 'Sin Resultado'}</span></td>
+            <td class="p-2 border font-mono">${c.proximaFecha || '-'}</td>
+            <td class="p-2 border text-center">${certBtn}</td>
+            <td class="p-2 border text-center font-sans text-[11px]">${firmaHtml}</td>
+            <td class="p-2 border text-center space-x-1 whitespace-nowrap">
+              <button type="button" onclick="window.verDetalleCalibracion('${safeId}')" class="bg-blue-50 hover:bg-blue-100 border border-blue-300 text-blue-800 px-2 py-1 rounded text-[10px] font-bold cursor-pointer" title="Ver Detalle Completo">👁️</button>
+              ${btnEditarHtml}
+            </td>
+          </tr>`;
+        }).join('') : `<tr><td colspan="9" class="p-4 text-center text-slate-400">Sin calibraciones registradas.</td></tr>`;
   
         // Render Mantenimientos Equipos
         document.getElementById('table-mantenimientos').innerHTML = mantenimientos.length ? mantenimientos.map(m => {
@@ -4565,7 +4625,113 @@ window.upsertNCEnSupabase = async function(nc) {
         ventana.document.close();
       };
   
+     window.verDetalleCalibracion = function(calId) {
+        const c = (window.cachedCalibraciones || []).find(item => String(item.id) === String(calId));
+        if (!c) {
+          alert("⚠️ No se encontró el registro de calibración seleccionado.");
+          return;
+        }
+
+        const eq = (window.cachedEquipos || []).find(e =>
+          String(e.id) === String(c.equipoId) ||
+          String(e.tag || '').trim() === String(c.equipoId || '').trim() ||
+          String(e.codigo || '').trim() === String(c.equipoId || '').trim()
+        );
+        const area = eq ? (window.cachedAreas || []).find(a => a.id === eq.areaId) : null;
+        const firmaAplicada = (c.firmadaPor || c.firma_tecnico || c.firmado_por || '').trim();
+        const firmaReg = (window.cachedFirmasPart11 || []).find(f =>
+          f.tabla_referencia === 'calibraciones' && String(f.registro_id) === String(c.id)
+        );
+
+        const resultadoVal = (c.resultado || '').trim();
+        const resBadge = resultadoVal === 'Conforme'
+          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+          : (resultadoVal === 'OOT' ? 'bg-rose-100 text-rose-800 border-rose-300' : 'bg-slate-100 text-slate-700 border-slate-300');
+
+        const bloqueFirma = firmaAplicada
+          ? `<div class="p-3 rounded-lg border border-emerald-300 bg-emerald-50/70 space-y-1">
+              <div class="font-bold text-emerald-900">🔒 Registro Bloqueado · Firma Electrónica 21 CFR Part 11 Aplicada</div>
+              <p><strong>Firmado por:</strong> <span class="font-mono">${firmaAplicada}</span></p>
+              ${firmaReg ? `<p><strong>Fecha/Hora Firma:</strong> <span class="font-mono">${new Date(firmaReg.timestamp_firma).toLocaleString('es-CO')}</span> | <strong>Significado:</strong> ${firmaReg.significado_firma}</p>
+              <p class="font-mono text-[10px] text-emerald-800 break-all"><strong>Hash SHA-256:</strong> ${firmaReg.hash_integridad || 'N/A'}</p>` : ''}
+            </div>`
+          : `<div class="p-3 rounded-lg border border-amber-300 bg-amber-50/70 flex justify-between items-center gap-2">
+              <span class="text-amber-900 font-semibold">⚠️ Pendiente de Firma Electrónica 21 CFR Part 11 (Registro editable).</span>
+              <button type="button" onclick="window.toggleModal('modalVerDetalleCalibracion', false); window.iniciarFirmaCalibracion('${String(c.id).replace(/'/g, "\\'")}');" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1 rounded font-bold text-[11px] cursor-pointer shrink-0">✍️ Firmar Ahora</button>
+            </div>`;
+
+        const certHtml = c.certificadoUrl
+          ? `<button type="button" onclick="window.viewDocBase64('${c.certificadoUrl}')" class="bg-cyan-600 hover:bg-cyan-700 text-white px-3 py-1 rounded font-bold text-[11px] cursor-pointer">📄 Abrir Certificado Adjunto</button>`
+          : `<span class="text-slate-400 italic">Sin certificado adjunto</span>`;
+
+        document.getElementById('viewCalibTitle').innerText = `📐 Detalle de Calibración: ${c.id}`;
+        document.getElementById('viewCalibBody').innerHTML = `
+          <div class="grid grid-cols-2 md:grid-cols-3 gap-2.5 bg-cyan-50/60 p-3 rounded-lg border border-cyan-200">
+            <div><strong>ID Calibración:</strong><br><span class="font-mono font-bold text-cyan-900">${c.id}</span></div>
+            <div><strong>Equipo / Instrumento:</strong><br><span class="font-bold text-slate-800">${eq ? `${eq.tag} - ${eq.nombre}` : (c.equipoId || 'N/A')}</span></div>
+            <div><strong>Área / Ubicación:</strong><br><span>${area ? area.nombre : 'N/A'}${eq?.ubicacion ? ' · ' + eq.ubicacion : ''}</span></div>
+            <div><strong>Fecha de Ejecución:</strong><br><span class="font-mono font-bold">${c.fecha || 'No registrada'}</span></div>
+            <div><strong>Próxima Calibración:</strong><br><span class="font-mono font-bold text-cyan-800">${c.proximaFecha || 'No programada'}</span></div>
+            <div><strong>Resultado Metrológico:</strong><br><span class="${resBadge} px-2 py-0.5 rounded text-[10px] font-bold border inline-block mt-0.5">${resultadoVal || 'Sin Resultado'}</span></div>
+            <div class="col-span-2 md:col-span-3"><strong>Ejecutado por (Laboratorio / Técnico):</strong> <span>${c.realizadaPor || 'No especificado'}</span></div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3 rounded-lg border bg-slate-50">
+              <strong class="text-slate-800 block mb-1">📊 Lecturas As-Found (Inicial):</strong>
+              <p class="text-slate-700 whitespace-pre-wrap">${c.asFound || 'Sin lecturas registradas'}</p>
+            </div>
+            <div class="p-3 rounded-lg border bg-slate-50">
+              <strong class="text-slate-800 block mb-1">🎯 Lecturas As-Left (Tras Ajuste):</strong>
+              <p class="text-slate-700 whitespace-pre-wrap">${c.asLeft || 'Sin lecturas registradas'}</p>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-lg border bg-slate-50 space-y-2">
+            <div>
+              <strong class="text-slate-800 block mb-0.5">⚖️ Patrones / Estándares Utilizados:</strong>
+              <p class="text-slate-700">${c.estandares || 'No especificados'}</p>
+            </div>
+            <div class="border-t pt-2">
+              <strong class="text-slate-800 block mb-0.5">📝 Observaciones Técnicas:</strong>
+              <p class="text-slate-700 whitespace-pre-wrap">${c.observaciones || 'Sin observaciones adicionales.'}</p>
+            </div>
+            <div class="border-t pt-2 flex justify-between items-center">
+              <strong class="text-slate-800">📎 Certificado de Calibración:</strong>
+              ${certHtml}
+            </div>
+          </div>
+
+          ${bloqueFirma}
+        `;
+
+        window.toggleModal('modalVerDetalleCalibracion', true);
+      };
+
+      window.iniciarFirmaCalibracion = function(calId) {
+        const c = (window.cachedCalibraciones || []).find(item => String(item.id) === String(calId));
+        if (!c) {
+          alert("⚠️ No se encontró la calibración para firmar.");
+          return;
+        }
+        const firmaAplicada = (c.firmadaPor || c.firma_tecnico || c.firmado_por || '').trim();
+        if (firmaAplicada) {
+          alert(`🔒 Control 21 CFR Part 11: Esta calibración ya fue firmada por ${firmaAplicada} y se encuentra bloqueada.`);
+          return;
+        }
+        document.getElementById('firmaDocId').value = `CAL:${c.id}`;
+        document.getElementById('firmaUserEmail').value = window.activeGxpUser ? window.activeGxpUser.correo : '';
+        document.getElementById('firmaUserPassword').value = '';
+        document.getElementById('firmaSignificado').value = 'Aprobación';
+        window.toggleModal('modalFirmaPart11', true);
+      };
+
       window.abrirModalNuevaCalibracion = function(eqId = null) {
+        document.getElementById('modalCalibracionTitle').innerText = '📐 Registrar Calibración & Firma Part 11';
+        document.getElementById('calEditId').value = '';
+        document.getElementById('calFirmaSectionTitle').innerText = '✍️ Autenticación Electrónica Requerida (Part 11)';
+        document.getElementById('btnGuardarCalibracion').innerText = 'Firmar & Registrar Calibración';
+
         const selectEq = document.getElementById('calEqSelect');
         selectEq.innerHTML = window.cachedEquipos.filter(e => e.requiereCalibracion).map(e => `<option value="${e.id}">${e.tag} - ${e.nombre}</option>`).join('');
         if (eqId) selectEq.value = eqId;
@@ -4581,8 +4747,46 @@ window.upsertNCEnSupabase = async function(nc) {
         document.getElementById('calUserPass').value = '';
         window.toggleModal('modalCalibracion', true);
       };
+
+      window.abrirModalEditarCalibracion = function(calId) {
+        const c = (window.cachedCalibraciones || []).find(item => String(item.id) === String(calId));
+        if (!c) return;
+
+        const firmaAplicada = (c.firmadaPor || c.firma_tecnico || c.firmado_por || '').trim();
+        if (firmaAplicada) {
+          alert(`🔒 Control 21 CFR Part 11: No se permite editar una calibración firmada (${firmaAplicada}).`);
+          return;
+        }
+
+        document.getElementById('modalCalibracionTitle').innerText = `✏️ Editar Calibración (Sin Firma): ${c.id}`;
+        document.getElementById('calEditId').value = c.id;
+        document.getElementById('calFirmaSectionTitle').innerText = '✍️ Firma Part 11 (Opcional al editar borrador; obligatoria para bloquear)';
+        document.getElementById('btnGuardarCalibracion').innerText = 'Guardar Cambios';
+
+        const selectEq = document.getElementById('calEqSelect');
+        selectEq.innerHTML = (window.cachedEquipos || []).map(e => `<option value="${e.id}">${e.tag} - ${e.nombre}</option>`).join('');
+        if (c.equipoId) {
+          const eqMatch = (window.cachedEquipos || []).find(e =>
+            String(e.id) === String(c.equipoId) || e.tag === c.equipoId || e.codigo === c.equipoId
+          );
+          selectEq.value = eqMatch ? eqMatch.id : c.equipoId;
+        }
+
+        document.getElementById('calFecha').value = c.fecha || new Date().toISOString().split('T')[0];
+        document.getElementById('calRealizadoPor').value = c.realizadaPor || '';
+        document.getElementById('calAsFound').value = c.asFound || '';
+        document.getElementById('calAsLeft').value = c.asLeft || '';
+        document.getElementById('calEstandares').value = c.estandares || '';
+        document.getElementById('calResultado').value = c.resultado || 'Conforme';
+        document.getElementById('calCertFile').value = '';
+        document.getElementById('calObs').value = c.observaciones || '';
+        document.getElementById('calUserEmail').value = window.activeGxpUser ? window.activeGxpUser.correo : '';
+        document.getElementById('calUserPass').value = '';
+        window.toggleModal('modalCalibracion', true);
+      };
   
       window.guardarCalibracionCompleta = async function() {
+        const editId = document.getElementById('calEditId').value;
         const eqId = document.getElementById('calEqSelect').value;
         const fecha = document.getElementById('calFecha').value;
         const realizadoPor = document.getElementById('calRealizadoPor').value.trim();
@@ -4592,15 +4796,27 @@ window.upsertNCEnSupabase = async function(nc) {
 
         if (!eqId || !fecha || !realizadoPor) { alert("Complete los campos obligatorios."); return; }
 
-        // Validación estricta de Firma Part 11 + Usuario Activo
-        const verif = await window.verificarCredencialGxP(email, pass);
-        if (!verif.ok) { alert(`⛔ Firma Part 11 rechazada: ${verif.motivo}`); return; }
-        const user = verif.user;
+        const eq = window.cachedEquipos.find(e => String(e.id) === String(eqId));
+        if (!eq) { alert("Seleccione un equipo válido."); return; }
 
-        const eq = window.cachedEquipos.find(e => e.id === eqId);
-        if (!eq) return;
+        const existente = editId
+          ? (window.cachedCalibraciones || []).find(c => String(c.id) === String(editId))
+          : null;
 
-        let certUrl = null;
+        if (existente && (existente.firmadaPor || existente.firma_tecnico || existente.firmado_por || '').trim()) {
+          alert("🔒 Control 21 CFR Part 11: Esta calibración ya está firmada y no puede modificarse.");
+          return;
+        }
+
+        // En creación nueva se exige Firma Part 11; en edición sin firma se valida solo si ingresó contraseña
+        let userFirmante = null;
+        if (!editId || pass.length > 0) {
+          const verif = await window.verificarCredencialGxP(email, pass);
+          if (!verif.ok) { alert(`⛔ Firma Part 11 rechazada: ${verif.motivo}`); return; }
+          userFirmante = verif.user;
+        }
+
+        let certUrl = existente ? (existente.certificadoUrl || null) : null;
         const certFile = document.getElementById('calCertFile').files[0];
         if (certFile) {
           if (certFile.size > 1048576) { alert("⛔ El certificado supera el límite de 1MB."); return; }
@@ -4616,7 +4832,8 @@ window.upsertNCEnSupabase = async function(nc) {
         if (resultado === 'OOT') { eq.estado = 'Fuera de Servicio'; }
 
         const calibObj = {
-          id: `CAL-${String(window.cachedCalibraciones.length + 1).padStart(3, '0')}`,
+          ...(existente || {}),
+          id: existente ? existente.id : `CAL-${String(window.cachedCalibraciones.length + 1).padStart(3, '0')}`,
           equipoId: eq.id,
           fecha: fecha,
           realizadaPor: realizadoPor,
@@ -4627,24 +4844,39 @@ window.upsertNCEnSupabase = async function(nc) {
           certificadoUrl: certUrl,
           observaciones: document.getElementById('calObs').value,
           proximaFecha: proxCalDate,
-          firmadaPor: user.correo
+          firmadaPor: userFirmante ? userFirmante.correo : ''
         };
 
-        window.cachedCalibraciones.unshift(calibObj);
-        await window.registrarFirmaPart11EnSupabase({
-          tabla: 'calibraciones',
-          registroId: calibObj.id,
-          referenciaTexto: `${calibObj.id} / ${eq.tag}`,
-          userObj: user,
-          significado: `Aprobación Calibración (${resultado})`,
-          justificacion: `Equipo ${eq.tag} - ${eq.nombre} | Ejecutado por: ${realizadoPor} | Próx: ${proxCalDate}`
-        });
-        window.registrarAuditTrail(user.correo, 'CALIBRATION_PART11', `Firmó y registró calibración (${resultado}) para activo ${eq.tag}`);
+        if (existente) {
+          const idx = window.cachedCalibraciones.findIndex(c => String(c.id) === String(existente.id));
+          if (idx > -1) window.cachedCalibraciones[idx] = calibObj;
+          window.registrarAuditTrail(
+            (userFirmante || window.activeGxpUser).correo,
+            userFirmante ? 'CALIBRATION_PART11' : 'UPDATE_CALIBRATION',
+            `${userFirmante ? 'Editó y firmó' : 'Actualizó borrador de'} calibración ${calibObj.id} (${resultado}) para activo ${eq.tag}`
+          );
+        } else {
+          window.cachedCalibraciones.unshift(calibObj);
+          window.registrarAuditTrail(userFirmante.correo, 'CALIBRATION_PART11', `Firmó y registró calibración (${resultado}) para activo ${eq.tag}`);
+        }
+
+        if (userFirmante) {
+          await window.registrarFirmaPart11EnSupabase({
+            tabla: 'calibraciones',
+            registroId: calibObj.id,
+            referenciaTexto: `${calibObj.id} / ${eq.tag}`,
+            userObj: userFirmante,
+            significado: `Aprobación Calibración (${resultado})`,
+            justificacion: `Equipo ${eq.tag} - ${eq.nombre} | Ejecutado por: ${realizadoPor} | Próx: ${proxCalDate}`
+          });
+        }
 
         await window.saveData(true);
         window.toggleModal('modalCalibracion', false);
         window.renderAllData();
       };
+  
+      
   
       window.abrirModalNuevoMantenimiento = function(eqId = null) {
         const selectEq = document.getElementById('mntEqSelect');
@@ -5195,6 +5427,49 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
 
         if (!significado) {
           alert("⛔ Control GxP: Es obligatorio seleccionar la intención o el significado de la firma.");
+          return;
+        }
+
+        // --- LÓGICA PARA FIRMAR CALIBRACIONES PENDIENTES (21 CFR PART 11) ---
+        if (String(targetId).startsWith('CAL:')) {
+          const calId = targetId.slice(4);
+          const cal = (window.cachedCalibraciones || []).find(c => String(c.id) === String(calId));
+          if (!cal) { alert("⛔ Registro de calibración no encontrado."); return; }
+
+          const firmaPrevia = (cal.firmadaPor || cal.firma_tecnico || cal.firmado_por || '').trim();
+          if (firmaPrevia) {
+            alert(`🔒 Control 21 CFR Part 11: Esta calibración ya fue firmada por ${firmaPrevia}.`);
+            return;
+          }
+
+          if (!cal.fecha || !cal.realizadaPor || !cal.resultado) {
+            alert("⚠️ Complete primero los datos obligatorios de la calibración (Fecha, Ejecutado por y Resultado) mediante el botón Editar (✏️) antes de firmar.");
+            return;
+          }
+
+          const verifCal = await window.verificarCredencialGxP(email, pass);
+          if (!verifCal.ok) { alert(`⛔ ${verifCal.motivo}`); return; }
+          const usrCal = verifCal.user;
+
+          const eq = (window.cachedEquipos || []).find(e =>
+            String(e.id) === String(cal.equipoId) || e.tag === cal.equipoId || e.codigo === cal.equipoId
+          );
+
+          cal.firmadaPor = usrCal.correo;
+
+          await window.registrarFirmaPart11EnSupabase({
+            tabla: 'calibraciones',
+            registroId: cal.id,
+            referenciaTexto: `${cal.id}${eq ? ' / ' + eq.tag : ''}`,
+            userObj: usrCal,
+            significado: `${significado} Calibración (${cal.resultado})`,
+            justificacion: `Equipo ${eq ? eq.tag + ' - ' + eq.nombre : cal.equipoId} | Ejecutado por: ${cal.realizadaPor} | Próx: ${cal.proximaFecha || 'N/A'}`
+          });
+
+          window.registrarAuditTrail(usrCal.correo, 'CALIBRATION_PART11', `Aplicó firma Part 11 (${significado}) a calibración ${cal.id}`);
+          await window.saveData(true);
+          window.toggleModal('modalFirmaPart11', false);
+          window.renderAllData();
           return;
         }
 
