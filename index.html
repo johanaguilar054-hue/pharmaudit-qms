@@ -1847,7 +1847,13 @@
             method: 'GET',
             headers: HEADERS
           });
+                   // 👇 NUEVO BLOQUE: Manejo elegante del bloqueo RLS (401) 👇
+          if (resUsers.status === 401) {
+            console.warn("🔒 RLS Activo: Lectura directa de usuarios_gxp bloqueada por seguridad. Se usará el respaldo local y la RPC de Login.");
+            return false;
+          }
           if (!resUsers.ok) return false;
+          // 👆 FIN DEL NUEVO BLOQUE 👆
 
           const rows = await resUsers.json();
           if (!Array.isArray(rows) || rows.length === 0) return false;
@@ -3773,7 +3779,18 @@ window.upsertNCEnSupabase = async function(nc) {
         }
       };
 
-          window.ejecutarLoginPrincipal = async function() {
+         // ==========================================
+    // FUNCIÓN DE ENCRIPTACIÓN (SHA-256) RESTAURADA
+    // ==========================================
+    window.hashPassword = async function(password) {
+      const msgBuffer = new TextEncoder().encode(password);
+      const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+      return hashHex;
+    };
+
+    window.ejecutarLoginPrincipal = async function() {
       const loginInput = document.getElementById('loginEmail').value.trim().toLowerCase();
       const pass = document.getElementById('loginPassword').value.trim();
 
