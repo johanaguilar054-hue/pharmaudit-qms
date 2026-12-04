@@ -3773,56 +3773,66 @@ window.upsertNCEnSupabase = async function(nc) {
         }
       };
 
-      window.ejecutarLoginPrincipal = async function() {
-        const loginInput = document.getElementById('loginEmail').value.trim().toLowerCase();
-        const pass = document.getElementById('loginPassword').value.trim();
+          window.ejecutarLoginPrincipal = async function() {
+      const loginInput = document.getElementById('loginEmail').value.trim().toLowerCase();
+      const pass = document.getElementById('loginPassword').value.trim();
 
-        if (!window.cachedUsuarios || window.cachedUsuarios.length === 0) {
-          alert("Base de datos no disponible. Intente sincronizar nuevamente.");
-          return;
+      if (!loginInput || !pass) {
+        alert("Ingrese correo y contraseña.");
+        return;
+      }
+
+      try {
+        // 1. Encriptamos la contraseña en el navegador (SHA-256)
+        const passHasheada = await window.hashPassword(pass);
+
+        // 2. Llamamos a la RPC Segura en Supabase
+        const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/autenticar_usuario_gxp`, {
+          method: 'POST',
+          headers: HEADERS,
+          body: JSON.stringify({
+            p_correo: loginInput,
+            p_password_hash: passHasheada
+          })
+        });
+
+        if (!response.ok) {
+          throw new Error(`Error HTTP ${response.status} en RPC`);
         }
 
-        const usrExistente = window.cachedUsuarios.find(u =>
-          (u.correo || '').trim().toLowerCase() === loginInput ||
-          (u.username || '').trim().toLowerCase() === loginInput
-        );
+        const usrData = await response.json();
 
-        if (!usrExistente) {
+        // 3. Validación: Si la RPC devuelve null, las credenciales fallaron
+        if (!usrData || !usrData.id) {
           const empleadoSinUsuario = (window.cachedEmpleados || []).find(e => (e.correo || '').trim().toLowerCase() === loginInput);
           if (empleadoSinUsuario) {
-            alert(`⚠️ ALERTA DEL SISTEMA GxP:\n\nEl correo ${loginInput} pertenece a un Empleado registrado, pero aún no tiene cuenta de "Usuario GxP".`);
+            alert(`⚠️ ALERTA DEL SISTEMA GxP:\n\nEl correo ${loginInput} pertenece a un Empleado registrado, pero aún no tiene cuenta de "Usuario GxP" activa.`);
           } else {
-            alert("Credenciales incorrectas o usuario no registrado en la Nube.");
+            alert("⛔ Credenciales incorrectas o usuario inactivo.");
           }
           return;
         }
 
-        const verificacion = await window.verificarCredencialGxP(loginInput, pass);
-        if (!verificacion.ok) {
-          alert(`⛔ ${verificacion.motivo}`);
-          return;
-        }
-
-        const usrData = verificacion.user;
+        // --- INICIO DE SESIÓN EXITOSO ---
         window.activeGxpUser = usrData;
-        if (usrData._migrarHashPendiente) {
-          delete usrData._migrarHashPendiente;
-          const empSync = (window.cachedEmpleados || []).find(e => String(e.id) === String(usrData.empleadoId));
-          await window.upsertUsuarioEnSupabase(usrData, empSync);
-          usrData.password = '';
-        }
+        
         window.registrarAuditTrail(usrData.correo, 'LOGIN', 'Inicio de sesión exitoso (21 CFR Part 11).');
-     window.saveData(false); // Persiste erp_state en segundo plano sin congelar la transición de pantalla
+        
+        // Guardado en segundo plano para no congelar la UI
+        window.saveData(false); 
 
         document.getElementById('view-login').classList.add('hidden');
         document.getElementById('app-portal').classList.remove('hidden');
 
+        // Actualizar avatar
         const emp = (window.cachedEmpleados || []).find(e => String(e.id) === String(usrData.empleadoId))
           || (window.cachedEmpleados || []).find(e => (e.correo || '').trim().toLowerCase() === (usrData.correo || '').trim().toLowerCase())
           || { nombres: usrData.correo, apellidos: '' };
         window.actualizarAvatarUI(emp);
+        
         window.renderAllData();
 
+        // Redirección si venía de un escaneo QR
         if (window.pendingScanEquipoId) {
           const eqToOpen = window.pendingScanEquipoId;
           window.pendingScanEquipoId = null;
@@ -3835,7 +3845,12 @@ window.upsertNCEnSupabase = async function(nc) {
           const btnDash = document.querySelector('[data-tab="dashboard"]');
           if (btnDash) window.switchTab('dashboard', btnDash);
         }
-      };
+
+      } catch (error) {
+        console.error("Error en login RPC:", error);
+        alert("⛔ Error de conexión con el servidor de autenticación. Intente de nuevo.");
+      }
+    };
   
       window.registrarAuditTrail = function(user, accion, detalle, meta = {}) {
         const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
