@@ -3440,7 +3440,6 @@ window.saveData = function(inmediato = false) {
         areas: window.cachedAreas,
         procesos: window.cachedProcesos,
         roles: window.cachedRoles,
-        matriz: window.cachedMatrizPermisos,
         empleados: window.cachedEmpleados,
         usuarios: usuariosSanitizados,
         docs: window.cachedDocs,
@@ -3634,12 +3633,6 @@ window.upsertNCEnSupabase = async function(nc) {
               if (dbState.areas) window.cachedAreas = dbState.areas;
               if (dbState.procesos) window.cachedProcesos = dbState.procesos;
               if (dbState.roles && dbState.roles.length >= 6) window.cachedRoles = dbState.roles;
-              if (dbState.matriz && dbState.matriz['rol_autor'] && dbState.matriz['rol_autor'].crearEdicion) {
-                window.cachedMatrizPermisos = dbState.matriz;
-              } else {
-                window.cachedMatrizPermisos = JSON.parse(JSON.stringify(window.MATRIZ_GXP_ESTANDAR));
-                window.saveData();
-              }
               if (dbState.empleados) window.cachedEmpleados = dbState.empleados;
               if (dbState.usuarios) window.cachedUsuarios = dbState.usuarios;
               if (dbState.docs) window.cachedDocs = dbState.docs;
@@ -3657,6 +3650,52 @@ window.upsertNCEnSupabase = async function(nc) {
             }
           }
 
+          // Cargar Matriz de Permisos GxP desde public.matriz_permisos (o inicializar por defecto)
+          try {
+            const resMatriz = await fetch(`${SUPABASE_URL}/rest/v1/matriz_permisos?select=*`, { method: 'GET', headers: HEADERS });
+            if (resMatriz.ok) {
+              const filasMatriz = await resMatriz.json();
+              if (Array.isArray(filasMatriz) && filasMatriz.length > 0) {
+                const matrizCargada = {};
+                filasMatriz.forEach(row => {
+                  if (!row.rol_id) return;
+                  matrizCargada[row.rol_id] = {
+                    lectura: Boolean(row.lectura),
+                    crearEdicion: Boolean(row.crearEdicion ?? row.crearedicion),
+                    revision: Boolean(row.revision),
+                    aprobacionFirma: Boolean(row.aprobacionFirma ?? row.aprobacionfirma),
+                    administracion: Boolean(row.administracion)
+                  };
+                });
+                window.cachedMatrizPermisos = matrizCargada;
+              } else {
+                window.cachedMatrizPermisos = JSON.parse(JSON.stringify(window.MATRIZ_GXP_ESTANDAR));
+                const registrosDefault = Object.entries(window.MATRIZ_GXP_ESTANDAR).map(([rolId, perms]) => ({
+                  rol_id: rolId,
+                  lectura: Boolean(perms.lectura),
+                  crearEdicion: Boolean(perms.crearEdicion),
+                  revision: Boolean(perms.revision),
+                  aprobacionFirma: Boolean(perms.aprobacionFirma),
+                  administracion: Boolean(perms.administracion)
+                }));
+                await fetch(`${SUPABASE_URL}/rest/v1/matriz_permisos`, {
+                  method: 'POST',
+                  headers: { ...HEADERS, 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+                  body: JSON.stringify(registrosDefault)
+                });
+              }
+            } else {
+              window.cachedMatrizPermisos = (dbState.matriz && dbState.matriz['rol_autor'])
+                ? dbState.matriz
+                : JSON.parse(JSON.stringify(window.MATRIZ_GXP_ESTANDAR));
+            }
+          } catch (errMatriz) {
+            console.warn("No se pudo sincronizar matriz_permisos, usando estándar local:", errMatriz);
+            window.cachedMatrizPermisos = (dbState.matriz && dbState.matriz['rol_autor'])
+              ? dbState.matriz
+              : JSON.parse(JSON.stringify(window.MATRIZ_GXP_ESTANDAR));
+          }
+
           // Cargar usuarios reales desde public.usuarios_gxp (sin perder respaldo)
           await window.cargarUsuariosDesdeSupabase(dbState.usuarios || window.cachedUsuarios, dbState.empleados || window.cachedEmpleados);
           await window.cargarAuditTrailDesdeSupabase(dbState.audit || window.auditTrailLogs);
@@ -3665,6 +3704,9 @@ window.upsertNCEnSupabase = async function(nc) {
           await window.cargarQMSDesdeSupabase();
           await window.cargarMetrologiaInfraDesdeSupabase(dbState);
         } catch(e) {
+          if (!window.cachedMatrizPermisos) {
+            window.cachedMatrizPermisos = JSON.parse(JSON.stringify(window.MATRIZ_GXP_ESTANDAR));
+          }
           console.error("Accediendo en modo local por fallo de red:", e);
         } finally {
           window.activarBotonLogin();
