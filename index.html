@@ -6366,7 +6366,7 @@ window.renderCAPAs = function() {
 };
 
 window.completarActividadCAPA = async function(capaId, actId) {
-  const capa = window.cachedCAPAs.find(c => String(c.id) === String(capaId));
+  const capa = (window.cachedCAPAs || []).find(c => String(c.id) === String(capaId));
   if (!capa) return;
 
   if (!window.usuarioPuedeVerCAPA(capa)) {
@@ -6374,7 +6374,23 @@ window.completarActividadCAPA = async function(capaId, actId) {
     return;
   }
 
-  const actividad = (capa.plan || []).find(a => String(a.id) === String(actId));
+  if (!Array.isArray(capa.plan)) return;
+
+  // Garantiza que todas las actividades del plan tengan un ID único antes de buscar y guardar
+  capa.plan.forEach((item, idx) => {
+    if (!item.id || String(item.id) === 'undefined' || String(item.id) === 'null') {
+      item.id = `act_${Date.now()}_${idx}_${Math.random().toString(36).substr(2, 5)}`;
+    }
+  });
+
+  let actividad = capa.plan.find(a => String(a.id) === String(actId));
+  if (!actividad && String(actId).startsWith('idx_')) {
+    const idxFallback = parseInt(String(actId).replace('idx_', ''), 10);
+    if (!isNaN(idxFallback)) actividad = capa.plan[idxFallback];
+  }
+  if (!actividad) {
+    actividad = capa.plan.find(a => a.estado !== 'Completado');
+  }
   if (!actividad) return;
 
   const usr = window.activeGxpUser;
@@ -6390,8 +6406,15 @@ window.completarActividadCAPA = async function(capaId, actId) {
     return;
   }
 
+  const estadoPrevio = actividad.estado;
   actividad.estado = 'Completado';
-  await window.upsertCAPAEnSupabase(capa);
+
+  const okSupa = await window.upsertCAPAEnSupabase(capa);
+  if (!okSupa) {
+    actividad.estado = estadoPrevio;
+    return;
+  }
+
   await window.saveData(true);
   window.renderCAPAs();
   window.verDetalleCAPA(capaId);
@@ -6409,6 +6432,9 @@ window.guardarCAPACompleta = async function() {
     alert("Complete los campos obligatorios (*): Consecutivo, NC asociada y Análisis de Causa Raíz.");
     return;
   }
+
+  const ncMatch = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
+  const capaExistente = id ? (window.cachedCAPAs || []).find(c => String(c.id) === String(id)) : null;
 
   const filas = Array.from(document.querySelectorAll('#contenedorPlanAccion .capa-actividad-row'));
   const planActividades = [];
@@ -6433,7 +6459,13 @@ window.guardarCAPACompleta = async function() {
       return;
     }
 
+    const actPrevia = (capaExistente && Array.isArray(capaExistente.plan)) ? capaExistente.plan[i] : null;
+    const actIdUnico = (actPrevia && actPrevia.id)
+      ? String(actPrevia.id)
+      : `act_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 5)}`;
+
     planActividades.push({
+      id: actIdUnico,
       actividad: actividad,
       responsable: responsable,
       fecha_propuesta: fechaPropuesta,
@@ -6446,9 +6478,6 @@ window.guardarCAPACompleta = async function() {
     alert("⚠️ Debe agregar al menos una actividad válida en el Plan de Acción Dinámico.");
     return;
   }
-
-  const ncMatch = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
-  const capaExistente = id ? (window.cachedCAPAs || []).find(c => String(c.id) === String(id)) : null;
 
   const fechasOrdenadas = planActividades.map(a => a.fecha_propuesta).sort();
   const fechaLimiteMax = fechasOrdenadas[fechasOrdenadas.length - 1];
@@ -6876,18 +6905,50 @@ window.verDetalleNC = function(id) {
     ? capaAsociada.efectividad.firmadoPor
     : (capaAsociada && capaAsociada.evaluadorEfectividad ? capaAsociada.evaluadorEfectividad : (firmas.aprobado || 'QA'));
 
-  const bloqueEfectividadNC = (capaAsociada && textoEfectividad) ? `
-    <div class="p-3 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-950 space-y-1">
-      <div class="font-bold text-emerald-900 flex items-center justify-between">
-        <span>✅ Evaluación de Efectividad y Cierre QA (${capaAsociada.consecutivo || 'CAPA'})</span>
-        <span class="text-[10px] font-mono bg-emerald-200/80 px-2 py-0.5 rounded">Verificado</span>
+  const fechaEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.fecha)
+    ? capaAsociada.efectividad.fecha
+    : (capaAsociada && capaAsociada.fechaCierre ? capaAsociada.fechaCierre : '');
+
+  const tieneEfectividadCerrada = Boolean(
+    capaAsociada && (textoEfectividad || String(capaAsociada.estado || '').trim() === 'Cerrado Definitivo')
+  );
+
+  let bloqueEfectividadNC = '';
+  if (capaAsociada && tieneEfectividadCerrada) {
+    bloqueEfectividadNC = `
+      <div class="p-3 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-950 space-y-1">
+        <div class="font-bold text-emerald-900 flex items-center justify-between">
+          <span>✅ Plan CAPA Asociado (${capaAsociada.consecutivo || 'CAPA'}) — Evaluación de Efectividad y Cierre QA</span>
+          <span class="text-[10px] font-mono bg-emerald-200/80 px-2 py-0.5 rounded">Verificado</span>
+        </div>
+        <p class="text-[11px] text-emerald-800">
+          <strong>Metodología:</strong> ${capaAsociada.metodologia || 'N/A'} &nbsp;|&nbsp;
+          <strong>Estado CAPA:</strong> <span class="font-bold">${capaAsociada.estado}</span>
+        </p>
+        <p class="text-emerald-900 mt-1"><strong>Resultados de Efectividad:</strong> ${textoEfectividad || 'Verificación de efectividad completada y aprobada por QA.'}</p>
+        <p class="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/80">
+          <strong>Aprobado / Verificado por:</strong> <span class="font-mono">${firmanteEfectividad}</span>
+          ${fechaEfectividad ? ` &nbsp;|&nbsp; <strong>Fecha:</strong> <span class="font-mono">${fechaEfectividad}</span>` : ''}
+        </p>
       </div>
-      <p class="text-emerald-900 mt-1">${textoEfectividad}</p>
-      <p class="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/80">
-        <strong>Aprobado / Verificado por:</strong> <span class="font-mono">${firmanteEfectividad}</span>
-      </p>
-    </div>
-  ` : '';
+    `;
+  } else if (capaAsociada) {
+    bloqueEfectividadNC = `
+      <div class="p-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 space-y-1">
+        <div class="font-bold text-slate-800 flex items-center justify-between">
+          <span>☑️ Plan CAPA Asociado: <span class="font-mono text-purple-800">${capaAsociada.consecutivo || 'CAPA'}</span></span>
+          <span class="text-[10px] font-mono bg-amber-100 text-amber-800 px-2 py-0.5 rounded font-bold">${capaAsociada.estado || 'En Ejecución'}</span>
+        </div>
+        <p class="text-[11px] text-slate-500 italic">⏳ Evaluación de efectividad pendiente de ejecución y cierre QA.</p>
+      </div>
+    `;
+  } else {
+    bloqueEfectividadNC = `
+      <div class="p-2.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-500 italic">
+        ℹ️ Sin Plan CAPA asociado registrado aún para esta No Conformidad.
+      </div>
+    `;
+  }
 
   document.getElementById('viewNCTitle').innerText = `Detalle NC: ${nc.consecutivo}`;
   document.getElementById('viewNCBody').innerHTML = `
@@ -7094,7 +7155,7 @@ window.abrirModalFirmaPart11NC = function(id) {
       const fechaActual = new Date().toLocaleString();
       const firmas = nc.firmas || {};
 
-      // Buscar Plan CAPA asociado y construir bloque de Evaluación de Efectividad para impresión
+      // Buscar Plan CAPA asociado y construir bloque de Plan CAPA + Evaluación de Efectividad para impresión
       const capaAsociada = (window.cachedCAPAs || []).find(c =>
         String(c.ncId || '') === String(nc.id) ||
         (nc.consecutivo && String(c.ncConsecutivo || '').trim().toUpperCase() === String(nc.consecutivo).trim().toUpperCase())
@@ -7108,18 +7169,54 @@ window.abrirModalFirmaPart11NC = function(id) {
         ? capaAsociada.efectividad.firmadoPor
         : (capaAsociada && capaAsociada.evaluadorEfectividad ? capaAsociada.evaluadorEfectividad : (firmas.aprobado || 'QA'));
 
-      const bloqueEfectividadHTML = (capaAsociada && textoEfectividad) ? `
-        <div class="section-title" style="border-left-color: #059669; background-color: #ecfdf5; color: #065f46;">
-          ✅ EVALUACIÓN DE EFECTIVIDAD Y CIERRE QA (${capaAsociada.consecutivo || 'CAPA'})
-        </div>
-        <div class="content-box" style="background-color: #f0fdf4; border: 1px solid #6ee7b7; color: #064e3b;">
-          <p style="margin: 0 0 8px 0;"><strong>Resultados de la Verificación:</strong> ${textoEfectividad}</p>
-          <p style="margin: 0; font-size: 11px; border-top: 1px solid #a7f3d0; padding-top: 6px;">
-            <strong>Conclusión:</strong> Efectivo y Verificado &nbsp;|&nbsp; <strong>Aprobado por (QA):</strong> ${firmanteEfectividad}
-          </p>
-        </div>
-      ` : '';
+      const fechaEfectividad = (capaAsociada && capaAsociada.efectividad && capaAsociada.efectividad.fecha)
+        ? capaAsociada.efectividad.fecha
+        : (capaAsociada && capaAsociada.fechaCierre ? capaAsociada.fechaCierre : '');
 
+      const tieneEfectividadCerrada = Boolean(
+        capaAsociada && (textoEfectividad || String(capaAsociada.estado || '').trim() === 'Cerrado Definitivo')
+      );
+
+      let bloqueEfectividadHTML = '';
+      if (capaAsociada && tieneEfectividadCerrada) {
+        bloqueEfectividadHTML = `
+          <div class="section-title" style="border-left-color: #059669; background-color: #ecfdf5; color: #065f46;">
+            5. Plan CAPA Asociado (${capaAsociada.consecutivo || 'CAPA'}) y Evaluación de Efectividad QA
+          </div>
+          <div class="content-box" style="background-color: #f0fdf4; border: 1px solid #6ee7b7; color: #064e3b;">
+            <p style="margin: 0 0 6px 0;">
+              <strong>Consecutivo CAPA:</strong> ${capaAsociada.consecutivo || 'N/A'} &nbsp;|&nbsp;
+              <strong>Metodología:</strong> ${capaAsociada.metodologia || 'N/A'} &nbsp;|&nbsp;
+              <strong>Estado CAPA:</strong> ${capaAsociada.estado}
+            </p>
+            <p style="margin: 0 0 8px 0;"><strong>Resultados de la Verificación de Efectividad:</strong> ${textoEfectividad || 'Verificación de efectividad completada y aprobada por QA.'}</p>
+            <p style="margin: 0; font-size: 11px; border-top: 1px solid #a7f3d0; padding-top: 6px;">
+              <strong>Conclusión:</strong> Efectivo y Verificado &nbsp;|&nbsp;
+              <strong>Aprobado por (QA):</strong> ${firmanteEfectividad}
+              ${fechaEfectividad ? ` &nbsp;|&nbsp; <strong>Fecha:</strong> ${fechaEfectividad}` : ''}
+            </p>
+          </div>
+        `;
+      } else if (capaAsociada) {
+        bloqueEfectividadHTML = `
+          <div class="section-title" style="border-left-color: #7e22ce;">
+            5. Plan CAPA Asociado (${capaAsociada.consecutivo || 'CAPA'}) y Evaluación de Efectividad
+          </div>
+          <div class="content-box">
+            <p style="margin: 0 0 4px 0;">
+              <strong>Consecutivo CAPA:</strong> ${capaAsociada.consecutivo || 'N/A'} &nbsp;|&nbsp;
+              <strong>Metodología:</strong> ${capaAsociada.metodologia || 'N/A'} &nbsp;|&nbsp;
+              <strong>Estado CAPA:</strong> ${capaAsociada.estado || 'En Ejecución'}
+            </p>
+            <p style="margin: 0; color: #64748b; font-style: italic;">Evaluación de efectividad pendiente de ejecución y cierre QA.</p>
+          </div>
+        `;
+      } else {
+        bloqueEfectividadHTML = `
+          <div class="section-title">5. Plan CAPA Asociado y Evaluación de Efectividad</div>
+          <div class="content-box" style="color: #64748b; font-style: italic;">Sin Plan CAPA asociado registrado.</div>
+        `;
+      }
       const html = `
         <html>
         <head>
