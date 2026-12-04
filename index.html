@@ -2715,8 +2715,22 @@
             ? acciones.map((a, i) => `${i + 1}. ${a.actividad || 'Acción'} (${a.responsable || 'Sin asignar'} - ${a.estado || 'Pendiente'})`).join(' | ')
             : String(capa.planAccion || capa.descripcion || 'Plan de acción CAPA');
 
+         const esFechaISO = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim());
           const defaultLimite = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
-          const fechaLim = capa.fechaLimite || (acciones[0]?.fecha) || (acciones[0]?.fechaLimite) || defaultLimite;
+
+          const fechasPlanValidas = acciones
+            .map(a => String(a?.fecha_propuesta || a?.fecha || a?.fechaLimite || '').trim())
+            .filter(esFechaISO)
+            .sort();
+
+          const fechaLim = esFechaISO(String(capa.fechaLimite || '').trim())
+            ? String(capa.fechaLimite).trim()
+            : (fechasPlanValidas[fechasPlanValidas.length - 1] || defaultLimite);
+
+          const fechaCierreValida = esFechaISO(String(capa.fechaCierre || '').trim())
+            ? String(capa.fechaCierre).trim()
+            : (capa.estado === 'Cerrado Definitivo' ? new Date().toISOString().split('T')[0] : null);
+
           const tipoAccionNorm = String(capa.tipo || 'CORRECTIVA')
             .trim()
             .toUpperCase()
@@ -2737,7 +2751,7 @@
             resultado_eficacia: capa.resultadoEfectividad || capa.efectividad?.resultados || null,
             eficaz: typeof capa.eficaz === 'boolean' ? capa.eficaz : (capa.estado === 'Cerrado Definitivo' ? true : null),
             estado: String(capa.estado || 'Borrador').substring(0, 30),
-            fecha_cierre: capa.fechaCierre || (capa.estado === 'Cerrado Definitivo' ? new Date().toISOString().split('T')[0] : null)
+            fecha_cierre: fechaCierreValida
           };
 
           const payloadExtendido = {
@@ -6385,63 +6399,80 @@ window.completarActividadCAPA = async function(capaId, actId) {
 };
 
 window.guardarCAPACompleta = async function() {
-  const editId = document.getElementById('capaEditId').value;
+  const id = document.getElementById('capaEditId').value;
   const consecutivo = document.getElementById('capaConsecutivo').value.trim();
   const ncId = document.getElementById('capaNCSelect').value;
   const metodologia = document.getElementById('capaMetodologia').value;
   const analisis = document.getElementById('capaAnalisis').value.trim();
 
   if (!consecutivo || !ncId || !analisis) {
-    alert("⚠️ Complete los campos obligatorios: Consecutivo, NC Asociada y Análisis de Causa Raíz (*).");
+    alert("Complete los campos obligatorios (*): Consecutivo, NC asociada y Análisis de Causa Raíz.");
     return;
   }
 
-  const filasPlan = Array.from(document.querySelectorAll('#contenedorPlanAccion > div'));
-  const plan = filasPlan.map((fila, idx) => {
-    const inputs = fila.querySelectorAll('input, select');
-    return {
-      id: fila.dataset.actId || `ACT-${idx + 1}`,
-      actividad: (inputs[0]?.value || '').trim(),
-      responsable: (inputs[1]?.value || '').trim(),
-      fecha: inputs[2]?.value || '',
-      estado: inputs[3]?.value || 'Pendiente'
-    };
-  }).filter(a => a.actividad);
+  const filas = Array.from(document.querySelectorAll('#contenedorPlanAccion .capa-actividad-row'));
+  const planActividades = [];
+  const regexFechaISO = /^\d{4}-\d{2}-\d{2}$/;
 
-  if (plan.length === 0) {
-    alert("⚠️ Debe agregar al menos una actividad al Plan de Acción.");
+  for (let i = 0; i < filas.length; i++) {
+    const row = filas[i];
+    const actividad = (row.querySelector('.act-descripcion')?.value || '').trim();
+    const responsable = (row.querySelector('.act-responsable')?.value || '').trim();
+    const fechaPropuesta = (row.querySelector('.act-fecha')?.value || '').trim();
+    const estado = (row.querySelector('.act-estado')?.value || 'Pendiente').trim();
+
+    if (!actividad && !responsable && !fechaPropuesta) continue;
+
+    if (!actividad || !responsable || !fechaPropuesta) {
+      alert(`⚠️ Complete Actividad, Responsable y Fecha Propuesta en la fila #${i + 1} del Plan de Acción.`);
+      return;
+    }
+
+    if (!regexFechaISO.test(fechaPropuesta)) {
+      alert(`⚠️ Formato de fecha inválido en la actividad #${i + 1}. Seleccione una fecha válida.`);
+      return;
+    }
+
+    planActividades.push({
+      actividad: actividad,
+      responsable: responsable,
+      fecha_propuesta: fechaPropuesta,
+      fecha: fechaPropuesta,
+      estado: estado
+    });
+  }
+
+  if (planActividades.length === 0) {
+    alert("⚠️ Debe agregar al menos una actividad válida en el Plan de Acción Dinámico.");
     return;
   }
 
-  const duplicado = (window.cachedCAPAs || []).some(c => c.consecutivo === consecutivo && String(c.id) !== String(editId));
-  if (duplicado) {
-    alert(`⚠️ Control GxP: Ya existe un Plan CAPA con el consecutivo ${consecutivo}.`);
-    return;
-  }
+  const ncMatch = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
+  const capaExistente = id ? (window.cachedCAPAs || []).find(c => String(c.id) === String(id)) : null;
 
-  const ncObj = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
-  const existente = editId ? (window.cachedCAPAs || []).find(c => String(c.id) === String(editId)) : null;
+  const fechasOrdenadas = planActividades.map(a => a.fecha_propuesta).sort();
+  const fechaLimiteMax = fechasOrdenadas[fechasOrdenadas.length - 1];
 
   const capaData = {
-    ...(existente || {}),
-    id: (existente && window.esUUID(existente.id)) ? existente.id : crypto.randomUUID(),
+    ...(capaExistente || {}),
+    id: id || crypto.randomUUID(),
     consecutivo: consecutivo,
-    ncId: ncObj ? ncObj.id : ncId,
-    ncConsecutivo: ncObj ? ncObj.consecutivo : (existente?.ncConsecutivo || ''),
-    tipo: existente?.tipo || 'Correctiva',
+    ncId: ncMatch ? ncMatch.id : ncId,
+    ncConsecutivo: ncMatch ? ncMatch.consecutivo : (capaExistente?.ncConsecutivo || ''),
+    tipo: capaExistente?.tipo || 'Correctiva',
     metodologia: metodologia,
     analisis: analisis,
-    plan: plan,
-    responsable: plan[0]?.responsable || existente?.responsable || window.activeGxpUser?.correo || 'QA',
-    fechaLimite: plan[0]?.fecha || existente?.fechaLimite || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-    estado: existente ? existente.estado : 'En Ejecución'
+    plan: planActividades,
+    responsable: planActividades[0].responsable,
+    fechaLimite: fechaLimiteMax,
+    estado: capaExistente ? capaExistente.estado : 'Borrador'
   };
 
-  const guardadoEnSupa = await window.upsertCAPAEnSupabase(capaData);
-  if (!guardadoEnSupa) return;
+  const okSupa = await window.upsertCAPAEnSupabase(capaData);
+  if (!okSupa) return;
 
-  if (existente) {
-    const idx = window.cachedCAPAs.findIndex(c => String(c.id) === String(editId));
+  if (capaExistente) {
+    const idx = window.cachedCAPAs.findIndex(c => String(c.id) === String(id));
     if (idx > -1) window.cachedCAPAs[idx] = capaData;
   } else {
     window.cachedCAPAs.unshift(capaData);
@@ -6449,14 +6480,8 @@ window.guardarCAPACompleta = async function() {
 
   await window.saveData(true);
   window.renderCAPAs();
-  window.renderAllData();
   window.toggleModal('modalCAPA', false);
-  window.registrarAuditTrail(
-    window.activeGxpUser?.correo || 'Sistema',
-    editId ? 'UPDATE_CAPA' : 'CREATE_CAPA',
-    `Guardó Plan CAPA ${capaData.consecutivo} asociado a ${capaData.ncConsecutivo || 'N/A'}`,
-    { tabla: 'capas', registroId: capaData.id, referencia: capaData.consecutivo }
-  );
+  window.logAudit('CAPA_GUARDADA', `Se registró/actualizó el Plan CAPA ${capaData.consecutivo}`);
 };
 
 window.avanzarEstadoCAPA = async function(id) {
@@ -6613,46 +6638,46 @@ window.guardarEfectividad = async function() {
   );
 };
       
-    window.agregarActividadPlan = function(actData = null) {
-      const container = document.getElementById('contenedorPlanAccion');
-      if (!container) return;
+    window.agregarActividadPlan = function(act = {}) {
+  const cont = document.getElementById('contenedorPlanAccion');
+  if (!cont) return;
 
-      const actId = (actData && actData.id) ? actData.id : `act_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-      const actDesc = (actData && actData.actividad) ? actData.actividad : '';
-      const actResp = (actData && actData.responsable) ? actData.responsable : '';
-      const defaultFecha = new Date(Date.now() + 15 * 86400000).toISOString().split('T')[0];
-      const actFecha = (actData && actData.fecha) ? actData.fecha : defaultFecha;
-      const actEstado = (actData && actData.estado) ? actData.estado : 'Pendiente';
+  const fechaValor = String(act.fecha_propuesta || act.fecha || act.fechaLimite || '').trim();
+  const fechaValida = /^\d{4}-\d{2}-\d{2}$/.test(fechaValor) ? fechaValor : '';
+  const respActual = String(act.responsable || '').trim();
+  const estadoActual = String(act.estado || 'Pendiente').trim();
 
-      const opcionesEmpleados = (window.cachedEmpleados || []).map(e => {
-        const nombreComp = `${e.nombres} ${e.apellidos}`.trim();
-        const selected = nombreComp.toLowerCase() === actResp.trim().toLowerCase() ? 'selected' : '';
-        return `<option value="${nombreComp}" ${selected}>${nombreComp}</option>`;
-      }).join('');
+  const empleadosOpts = (window.cachedEmpleados || []).map(e => {
+    const nombreCompleto = `${e.nombres || ''} ${e.apellidos || ''}`.trim();
+    const sel = nombreCompleto === respActual ? 'selected' : '';
+    return `<option value="${nombreCompleto.replace(/"/g, '&quot;')}" ${sel}>${nombreCompleto}</option>`;
+  }).join('');
 
-      const row = document.createElement('div');
-      row.className = 'grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-white p-2 rounded border border-slate-200';
-      row.innerHTML = `
-        <input type="hidden" class="act-id" value="${actId}" />
-        <div class="md:col-span-5">
-          <input type="text" class="act-desc w-full p-1.5 border rounded text-xs" placeholder="Descripción de la actividad..." value="${actDesc.replace(/"/g, '&quot;')}" />
-        </div>
-        <div class="md:col-span-3">
-          <select class="act-resp w-full p-1.5 border rounded text-xs bg-slate-50">${opcionesEmpleados}</select>
-        </div>
-        <div class="md:col-span-2">
-          <input type="date" class="act-fecha w-full p-1.5 border rounded font-mono text-[11px]" value="${actFecha}" />
-        </div>
-        <div class="md:col-span-2 flex items-center space-x-1">
-          <select class="act-estado w-full p-1.5 border rounded text-[11px] font-bold">
-            <option value="Pendiente" ${actEstado === 'Pendiente' ? 'selected' : ''}>Pendiente</option>
-            <option value="Completado" ${actEstado === 'Completado' ? 'selected' : ''}>Completado</option>
-          </select>
-          <button type="button" onclick="this.closest('div.grid').remove()" class="text-rose-500 hover:text-rose-700 font-bold px-1 cursor-pointer" title="Eliminar fila">✕</button>
-        </div>
-      `;
-      container.appendChild(row);
-    };
+  const existeEnLista = (window.cachedEmpleados || []).some(
+    e => `${e.nombres || ''} ${e.apellidos || ''}`.trim() === respActual
+  );
+  const opcionExtra = (respActual && !existeEnLista)
+    ? `<option value="${respActual.replace(/"/g, '&quot;')}" selected>${respActual}</option>`
+    : '';
+
+  const row = document.createElement('div');
+  row.className = 'capa-actividad-row grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-white p-2 rounded border border-slate-200';
+  row.innerHTML = `
+    <input type="text" placeholder="Descripción de la actividad *" value="${String(act.actividad || '').replace(/"/g, '&quot;')}" class="act-descripcion md:col-span-5 p-1.5 border rounded bg-slate-50 text-xs" />
+    <select class="act-responsable md:col-span-3 p-1.5 border rounded bg-slate-50 text-xs">
+      <option value="">-- Responsable --</option>
+      ${opcionExtra}${empleadosOpts}
+    </select>
+    <input type="date" value="${fechaValida}" class="act-fecha md:col-span-2 p-1.5 border rounded font-mono bg-slate-50 text-xs" />
+    <select class="act-estado md:col-span-1 p-1.5 border rounded bg-slate-50 text-[11px]">
+      <option value="Pendiente" ${estadoActual === 'Pendiente' ? 'selected' : ''}>Pendiente</option>
+      <option value="En Ejecución" ${estadoActual === 'En Ejecución' ? 'selected' : ''}>En Ejecución</option>
+      <option value="Completado" ${estadoActual === 'Completado' ? 'selected' : ''}>Completado</option>
+    </select>
+    <button type="button" onclick="this.parentElement.remove()" class="md:col-span-1 text-rose-600 hover:bg-rose-50 p-1 rounded font-bold text-center cursor-pointer" title="Eliminar actividad">✕</button>
+  `;
+  cont.appendChild(row);
+};
 
     window.abrirModalNuevaCAPA = function() {
       document.getElementById('modalCAPATitle').innerText = '☑️ Crear Nuevo Plan CAPA';
@@ -6896,7 +6921,7 @@ window.avanzarEstadoNC = async function(ncId) {
   const nc = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
   if (!nc) return;
 
-  const flujoEstados = [
+  const estadosNC = [
     'Borrador',
     'En Análisis',
     'Plan Aprobado',
@@ -6906,57 +6931,58 @@ window.avanzarEstadoNC = async function(ncId) {
     'Cerrado Definitivo'
   ];
 
-  const idxActual = flujoEstados.indexOf(nc.estado);
-  if (idxActual === -1 || idxActual >= flujoEstados.length - 1) {
-    alert("ℹ️ Esta No Conformidad ya se encuentra en su estado final (Cerrado Definitivo).");
-    return;
-  }
+  const idxActual = estadosNC.indexOf(nc.estado);
+  if (idxActual === -1 || idxActual >= estadosNC.length - 1) return;
 
+  const siguienteEstado = estadosNC[idxActual + 1];
   const firmas = nc.firmas || {};
-  const siguienteEstado = flujoEstados[idxActual + 1];
 
-  // Compuertas de cumplimiento 21 CFR Part 11
+  // Validación de firmas 21 CFR Part 11 por transición
   if (nc.estado === 'Borrador' && !firmas.elaborado) {
-    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Creación / Edición' (✍️) antes de avanzar la NC a 'En Análisis'.");
+    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Creación / Edición' antes de avanzar de Borrador.");
     return;
   }
   if (nc.estado === 'En Análisis' && !firmas.revisado) {
-    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Revisión Técnica' (✍️) antes de aprobar el plan.");
-    return;
-  }
-  if (siguienteEstado === 'Cerrado Definitivo' && !firmas.aprobado) {
-    alert("⛔ Control 21 CFR Part 11: Se requiere la firma de 'Aprobación' final (✍️) antes de cerrar definitivamente la NC.");
+    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Revisión Técnica' antes de aprobar el plan.");
     return;
   }
 
-  if (!confirm(`¿Confirma avanzar el estado de la NC ${nc.consecutivo} de "${nc.estado}" a "${siguienteEstado}"?`)) {
+  // CONTROL GxP OBLIGATORIO: Bloquear avance a estados finales sin CAPA asociado y cerrado
+  const estadosFinalesNC = ['En Evaluación de Efectividad', 'Cerrado Definitivo'];
+  if (estadosFinalesNC.includes(siguienteEstado)) {
+    const capasAsociadas = (window.cachedCAPAs || []).filter(
+      c => c && String(c.ncId) === String(nc.id)
+    );
+    const todasCerradas =
+      capasAsociadas.length > 0 &&
+      capasAsociadas.every(c => String(c.estado || '').trim() === 'Cerrado Definitivo');
+
+    if (!todasCerradas) {
+      alert("⛔ Control GxP: No se puede cerrar la NC sin un Plan CAPA asociado y cerrado.");
+      return;
+    }
+  }
+
+  if (siguienteEstado === 'Cerrado Definitivo' && !firmas.aprobado) {
+    alert("⛔ Control 21 CFR Part 11: Se requiere la firma de 'Aprobación' final antes del Cierre Definitivo.");
     return;
   }
 
   const estadoAnterior = nc.estado;
-  const fechaCierreAnterior = nc.fechaCierre || null;
-
   nc.estado = siguienteEstado;
   if (siguienteEstado === 'Cerrado Definitivo') {
     nc.fechaCierre = new Date().toISOString().split('T')[0];
   }
 
-  // Persistencia relacional directa en public.desviaciones
-  const guardadoEnSupa = await window.upsertNCEnSupabase(nc);
-  if (!guardadoEnSupa) {
+  const okSupa = await window.upsertNCEnSupabase(nc);
+  if (!okSupa) {
     nc.estado = estadoAnterior;
-    nc.fechaCierre = fechaCierreAnterior;
     return;
   }
 
   await window.saveData(true);
   window.renderNCs();
-  window.registrarAuditTrail(
-    window.activeGxpUser?.correo || 'Sistema',
-    'ADVANCE_NC_STATE',
-    `Avanzó estado de NC ${nc.consecutivo}: ${estadoAnterior} -> ${siguienteEstado}`,
-    { tabla: 'desviaciones', registroId: nc.id, referencia: nc.consecutivo }
-  );
+  window.logAudit('AVANCE_NC', `NC ${nc.consecutivo} avanzó de "${estadoAnterior}" a "${siguienteEstado}".`);
 };
 
 window.abrirModalFirmaPart11NC = function(id) {
