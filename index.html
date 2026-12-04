@@ -6385,66 +6385,78 @@ window.completarActividadCAPA = async function(capaId, actId) {
 };
 
 window.guardarCAPACompleta = async function() {
-  const id = document.getElementById('capaEditId').value;
-  const ncId = document.getElementById('capaNCSelect').value;
+  const editId = document.getElementById('capaEditId').value;
   const consecutivo = document.getElementById('capaConsecutivo').value.trim();
+  const ncId = document.getElementById('capaNCSelect').value;
+  const metodologia = document.getElementById('capaMetodologia').value;
+  const analisis = document.getElementById('capaAnalisis').value.trim();
 
-  const actividades = [];
-  document.querySelectorAll('#contenedorPlanAccion > div').forEach(div => {
-    const actDesc = div.querySelector('.act-desc').value.trim();
-    if (actDesc) {
-      actividades.push({
-        id: div.querySelector('.act-id').value,
-        actividad: actDesc,
-        responsable: div.querySelector('.act-resp').value,
-        fecha: div.querySelector('.act-fecha').value,
-        estado: div.querySelector('.act-estado').value
-      });
-    }
-  });
+  if (!consecutivo || !ncId || !analisis) {
+    alert("⚠️ Complete los campos obligatorios: Consecutivo, NC Asociada y Análisis de Causa Raíz (*).");
+    return;
+  }
 
-  const ncMatch = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
+  const filasPlan = Array.from(document.querySelectorAll('#contenedorPlanAccion > div'));
+  const plan = filasPlan.map((fila, idx) => {
+    const inputs = fila.querySelectorAll('input, select');
+    return {
+      id: fila.dataset.actId || `ACT-${idx + 1}`,
+      actividad: (inputs[0]?.value || '').trim(),
+      responsable: (inputs[1]?.value || '').trim(),
+      fecha: inputs[2]?.value || '',
+      estado: inputs[3]?.value || 'Pendiente'
+    };
+  }).filter(a => a.actividad);
+
+  if (plan.length === 0) {
+    alert("⚠️ Debe agregar al menos una actividad al Plan de Acción.");
+    return;
+  }
+
+  const duplicado = (window.cachedCAPAs || []).some(c => c.consecutivo === consecutivo && String(c.id) !== String(editId));
+  if (duplicado) {
+    alert(`⚠️ Control GxP: Ya existe un Plan CAPA con el consecutivo ${consecutivo}.`);
+    return;
+  }
+
+  const ncObj = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
+  const existente = editId ? (window.cachedCAPAs || []).find(c => String(c.id) === String(editId)) : null;
+
   const capaData = {
+    ...(existente || {}),
+    id: (existente && window.esUUID(existente.id)) ? existente.id : crypto.randomUUID(),
     consecutivo: consecutivo,
-    ncId: ncId,
-    ncConsecutivo: ncMatch ? ncMatch.consecutivo : '',
-    metodologia: document.getElementById('capaMetodologia').value,
-    analisis: document.getElementById('capaAnalisis').value.trim(),
-    plan: actividades,
-    estado: 'Borrador',
-    efectividad: null
+    ncId: ncObj ? ncObj.id : ncId,
+    ncConsecutivo: ncObj ? ncObj.consecutivo : (existente?.ncConsecutivo || ''),
+    tipo: existente?.tipo || 'Correctiva',
+    metodologia: metodologia,
+    analisis: analisis,
+    plan: plan,
+    responsable: plan[0]?.responsable || existente?.responsable || window.activeGxpUser?.correo || 'QA',
+    fechaLimite: plan[0]?.fecha || existente?.fechaLimite || new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
+    estado: existente ? existente.estado : 'En Ejecución'
   };
 
-  if (!capaData.analisis || actividades.length === 0) {
-    alert("Complete el análisis y agregue al menos una actividad al plan.");
-    return;
-  }
+  const guardadoEnSupa = await window.upsertCAPAEnSupabase(capaData);
+  if (!guardadoEnSupa) return;
 
-  const existeDuplicadoCAPA = window.cachedCAPAs.some(c => c.consecutivo === capaData.consecutivo && c.id !== id);
-  if (existeDuplicadoCAPA) {
-    alert(`⚠️ Error GxP: Ya existe un plan CAPA con el consecutivo ${capaData.consecutivo}.`);
-    return;
-  }
-
-  let capaTarget = null;
-  if (id) {
-    const idx = window.cachedCAPAs.findIndex(c => c.id === id);
-    const estadoActual = window.cachedCAPAs[idx].estado;
-    window.cachedCAPAs[idx] = { ...window.cachedCAPAs[idx], ...capaData, estado: estadoActual };
-    capaTarget = window.cachedCAPAs[idx];
+  if (existente) {
+    const idx = window.cachedCAPAs.findIndex(c => String(c.id) === String(editId));
+    if (idx > -1) window.cachedCAPAs[idx] = capaData;
   } else {
-    capaData.id = crypto.randomUUID();
-    window.cachedCAPAs.push(capaData);
-    capaTarget = capaData;
+    window.cachedCAPAs.unshift(capaData);
   }
-
-  const okSupa = await window.upsertCAPAEnSupabase(capaTarget);
-  if (!okSupa) return;
 
   await window.saveData(true);
   window.renderCAPAs();
+  window.renderAllData();
   window.toggleModal('modalCAPA', false);
-  window.logAudit('CAPA_GUARDADA', `Se registró/actualizó el CAPA ${capaTarget.consecutivo}`);
+  window.registrarAuditTrail(
+    window.activeGxpUser?.correo || 'Sistema',
+    editId ? 'UPDATE_CAPA' : 'CREATE_CAPA',
+    `Guardó Plan CAPA ${capaData.consecutivo} asociado a ${capaData.ncConsecutivo || 'N/A'}`,
+    { tabla: 'capas', registroId: capaData.id, referencia: capaData.consecutivo }
+  );
 };
 
 window.avanzarEstadoCAPA = async function(id) {
@@ -6510,64 +6522,97 @@ window.avanzarEstadoCAPA = async function(id) {
 
 window.guardarEfectividad = async function() {
   const capaId = document.getElementById('efecCapaId').value;
-  const capa = window.cachedCAPAs.find(c => String(c.id) === String(capaId));
-  if (!capa) { alert("⛔ No se encontró el Plan CAPA seleccionado."); return; }
+  const resultados = document.getElementById('efecResultados').value.trim();
+  const email = document.getElementById('efecQAEmail').value.trim();
+  const pass = document.getElementById('efecQAPass').value.trim();
 
-  const emailQA = document.getElementById('efecQAEmail').value.trim();
-  const passQA = document.getElementById('efecQAPass').value.trim();
-  const resultadosEl = document.getElementById('efecResultados');
-  const resultados = resultadosEl ? resultadosEl.value.trim() : '';
-
-  if (!resultados) { alert("Debe ingresar los resultados de la verificación."); return; }
-
-  const verifQA = await window.verificarCredencialGxP(emailQA, passQA);
-  if (!verifQA.ok) { alert(`⛔ ${verifQA.motivo}`); return; }
-  const userQA = verifQA.user;
-
-  const puedeAprobar = userQA.rolesIds.includes('rol_aprobador') || userQA.rolesIds.includes('rol_admin') || window.esAdminMaster(userQA);
-  if (!puedeAprobar) {
-    alert("⛔ Control GxP: El usuario no tiene el rol de 'Aprobador QA' para cerrar esta CAPA.");
+  if (!resultados) {
+    alert("⚠️ Debe ingresar los resultados objetivos de la verificación de efectividad (*).");
     return;
   }
 
-  capa.resultadoEfectividad = resultados;
-  capa.evaluadorEfectividad = userQA.correo;
-  capa.eficaz = true;
-  capa.efectividad = {
-    resultados: resultados,
-    conclusion: 'Efectivo y Verificado',
-    fecha: new Date().toISOString(),
-    firmadoPor: userQA.correo
-  };
-
-  capa.estado = 'Cerrado Definitivo';
-  capa.fechaCierre = new Date().toISOString().split('T')[0];
-
-  const nc = window.cachedNCs.find(n => String(n.id) === String(capa.ncId));
-  if (nc) {
-    nc.estado = 'Cerrado Definitivo';
-    nc.fechaCierre = capa.fechaCierre;
-    if (!nc.firmas || typeof nc.firmas !== 'object') nc.firmas = { elaborado: null, revisado: null, aprobado: null };
-    nc.firmas.aprobado = userQA.correo;
-    await window.upsertNCEnSupabase(nc);
+  const capa = (window.cachedCAPAs || []).find(c => String(c.id) === String(capaId));
+  if (!capa) {
+    alert("⛔ Plan CAPA no encontrado.");
+    return;
   }
 
-  await window.registrarFirmaPart11EnSupabase({
+  if (capa.estado === 'Cerrado Definitivo') {
+    alert("🔒 Control 21 CFR Part 11: Este Plan CAPA ya se encuentra Cerrado Definitivamente.");
+    return;
+  }
+
+  const verif = await window.verificarCredencialGxP(email, pass);
+  if (!verif.ok) {
+    alert(`⛔ Firma Part 11 rechazada: ${verif.motivo}`);
+    return;
+  }
+  const usr = verif.user;
+
+  const rolesUsr = usr.rolesIds || [];
+  const areasUsr = usr.areasAsignadas || [];
+  const isAdmin = rolesUsr.includes('rol_admin') || window.esAdminMaster(usr);
+  const esQAoAprobador = isAdmin || rolesUsr.includes('rol_aprobador') || areasUsr.includes('ar_qa');
+
+  if (!esQAoAprobador) {
+    alert("⛔ Control GxP: Solo personal autorizado de Aseguramiento de Calidad (QA) o con rol Aprobador puede cerrar la efectividad de una CAPA.");
+    return;
+  }
+
+  if (!window.esUUID(capa.id)) {
+    capa.id = crypto.randomUUID();
+  }
+
+  const fechaHoy = new Date().toISOString().split('T')[0];
+  const estadoAnterior = capa.estado;
+
+  capa.estado = 'Cerrado Definitivo';
+  capa.eficaz = true;
+  capa.evaluadorEfectividad = usr.correo;
+  capa.resultadoEfectividad = resultados;
+  capa.fechaCierre = fechaHoy;
+  capa.efectividad = {
+    resultados: resultados,
+    firmadoPor: usr.correo,
+    fecha: fechaHoy,
+    eficaz: true
+  };
+
+  // 1. Registrar Firma Electrónica inmutable en public.firmas_electronicas (21 CFR Part 11)
+  const firmaGuardada = await window.registrarFirmaPart11EnSupabase({
     tabla: 'capas',
     registroId: capa.id,
     referenciaTexto: capa.consecutivo,
-    userObj: userQA,
-    significado: 'Cierre Definitivo CAPA (QA)',
+    userObj: usr,
+    significado: 'Aprobación y Cierre de Efectividad CAPA',
     justificacion: resultados
   });
 
-  await window.upsertCAPAEnSupabase(capa);
+  if (!firmaGuardada) {
+    capa.estado = estadoAnterior;
+    alert("⚠️ Supabase rechazó el registro de firma en firmas_electronicas. Operación abortada.");
+    return;
+  }
+
+  // 2. Persistir cierre relacional directo en public.capas
+  const capaGuardada = await window.upsertCAPAEnSupabase(capa);
+  if (!capaGuardada) {
+    capa.estado = estadoAnterior;
+    return;
+  }
+
   await window.saveData(true);
   window.renderCAPAs();
-  window.renderNCs();
+  window.renderAllData();
   window.toggleModal('modalEfectividad', false);
-  window.logAudit('CAPA_CIERRE_QA', `CAPA ${capa.consecutivo} cerrada definitivamente y firmada por QA: ${userQA.correo}`);
+  window.registrarAuditTrail(
+    usr.correo,
+    'CLOSE_CAPA_PART11',
+    `Cerró definitivamente CAPA ${capa.consecutivo} tras verificación de efectividad con Firma Part 11.`,
+    { tabla: 'capas', registroId: capa.id, referencia: capa.consecutivo }
+  );
 };
+      
     window.agregarActividadPlan = function(actData = null) {
       const container = document.getElementById('contenedorPlanAccion');
       if (!container) return;
@@ -6847,35 +6892,11 @@ window.verDetalleNC = function(id) {
   window.toggleModal('modalVerDetalleNC', true);
 };
 
-window.avanzarEstadoNC = async function(id) {
-  const nc = (window.cachedNCs || []).find(n => String(n.id) === String(id));
+window.avanzarEstadoNC = async function(ncId) {
+  const nc = (window.cachedNCs || []).find(n => String(n.id) === String(ncId));
   if (!nc) return;
 
-  if (!window.usuarioPuedeVerNC(nc)) {
-    alert("⛔ Control GxP: No tiene permisos sobre esta No Conformidad.");
-    return;
-  }
-
-  if (nc.estado === 'Cerrado Definitivo') {
-    alert("ℹ️ Esta No Conformidad ya se encuentra en estado Cerrado Definitivo.");
-    return;
-  }
-
-  const firmas = nc.firmas || {};
-  if (nc.estado === 'Borrador' && !firmas.elaborado) {
-    alert("⛔ Control 21 CFR Part 11: Debe aplicar primero la firma de 'Creación / Edición' (botón ✍️) antes de avanzar a En Análisis.");
-    return;
-  }
-  if (nc.estado === 'En Análisis' && !firmas.revisado) {
-    alert("⛔ Control 21 CFR Part 11: Se requiere la firma de 'Revisión Técnica' (botón ✍️) antes de aprobar el plan.");
-    return;
-  }
-  if (nc.estado === 'En Evaluación de Efectividad' && !firmas.aprobado) {
-    alert("⛔ Control 21 CFR Part 11: Se requiere la firma de 'Aprobación' (botón ✍️) por QA/Aprobador para el Cierre Definitivo.");
-    return;
-  }
-
-  const flujo = [
+  const flujoEstados = [
     'Borrador',
     'En Análisis',
     'Plan Aprobado',
@@ -6885,30 +6906,57 @@ window.avanzarEstadoNC = async function(id) {
     'Cerrado Definitivo'
   ];
 
-  const idx = flujo.indexOf(nc.estado);
-  const siguienteEstado = (idx >= 0 && idx < flujo.length - 1) ? flujo[idx + 1] : null;
-
-  if (nc.estado === 'Cerrado Operativo' || siguienteEstado === 'En Evaluación de Efectividad') {
-    const tieneCAPA = (window.cachedCAPAs || []).some(c =>
-      String(c.ncId || '') === String(nc.id) ||
-      (nc.consecutivo && String(c.ncConsecutivo || '').trim().toUpperCase() === String(nc.consecutivo).trim().toUpperCase())
-    );
-    if (!tieneCAPA) {
-      alert(`⛔ Control GxP: No es posible avanzar la NC ${nc.consecutivo} a "En Evaluación de Efectividad" porque no tiene ningún Plan CAPA asociado.\n\nCree primero el Plan CAPA vinculado a esta No Conformidad en el Módulo CAPA.`);
-      return;
-    }
+  const idxActual = flujoEstados.indexOf(nc.estado);
+  if (idxActual === -1 || idxActual >= flujoEstados.length - 1) {
+    alert("ℹ️ Esta No Conformidad ya se encuentra en su estado final (Cerrado Definitivo).");
+    return;
   }
 
-  if (siguienteEstado) {
-    nc.estado = siguienteEstado;
-    if (nc.estado === 'Cerrado Definitivo') {
-      nc.fechaCierre = new Date().toISOString().split('T')[0];
-    }
-    await window.upsertNCEnSupabase(nc);
-    await window.saveData(true);
-    window.renderNCs();
-    window.logAudit('NC_ESTADO', `NC ${nc.consecutivo} avanzó al estado: ${nc.estado}`);
+  const firmas = nc.firmas || {};
+  const siguienteEstado = flujoEstados[idxActual + 1];
+
+  // Compuertas de cumplimiento 21 CFR Part 11
+  if (nc.estado === 'Borrador' && !firmas.elaborado) {
+    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Creación / Edición' (✍️) antes de avanzar la NC a 'En Análisis'.");
+    return;
   }
+  if (nc.estado === 'En Análisis' && !firmas.revisado) {
+    alert("⛔ Control 21 CFR Part 11: Debe aplicar la firma de 'Revisión Técnica' (✍️) antes de aprobar el plan.");
+    return;
+  }
+  if (siguienteEstado === 'Cerrado Definitivo' && !firmas.aprobado) {
+    alert("⛔ Control 21 CFR Part 11: Se requiere la firma de 'Aprobación' final (✍️) antes de cerrar definitivamente la NC.");
+    return;
+  }
+
+  if (!confirm(`¿Confirma avanzar el estado de la NC ${nc.consecutivo} de "${nc.estado}" a "${siguienteEstado}"?`)) {
+    return;
+  }
+
+  const estadoAnterior = nc.estado;
+  const fechaCierreAnterior = nc.fechaCierre || null;
+
+  nc.estado = siguienteEstado;
+  if (siguienteEstado === 'Cerrado Definitivo') {
+    nc.fechaCierre = new Date().toISOString().split('T')[0];
+  }
+
+  // Persistencia relacional directa en public.desviaciones
+  const guardadoEnSupa = await window.upsertNCEnSupabase(nc);
+  if (!guardadoEnSupa) {
+    nc.estado = estadoAnterior;
+    nc.fechaCierre = fechaCierreAnterior;
+    return;
+  }
+
+  await window.saveData(true);
+  window.renderNCs();
+  window.registrarAuditTrail(
+    window.activeGxpUser?.correo || 'Sistema',
+    'ADVANCE_NC_STATE',
+    `Avanzó estado de NC ${nc.consecutivo}: ${estadoAnterior} -> ${siguienteEstado}`,
+    { tabla: 'desviaciones', registroId: nc.id, referencia: nc.consecutivo }
+  );
 };
 
 window.abrirModalFirmaPart11NC = function(id) {
