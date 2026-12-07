@@ -1942,6 +1942,9 @@
 
           if (hashPin) usuarioObj.pin_firma_hash = hashPin;
 
+                    // 👇 BLINDAJE: Forzamos el estado a mayúsculas exactas que exige Supabase
+          const estadoSeguro = String(usuarioObj.estado || 'Activo').trim().toUpperCase() === 'INACTIVO' ? 'INACTIVO' : 'ACTIVO';
+
           const payload = {
             email: correo,
             username: (usuarioObj.username || correo).trim(),
@@ -1950,22 +1953,31 @@
             area_id: (empleadoObj && empleadoObj.areaId) || (usuarioObj.areasAsignadas && usuarioObj.areasAsignadas[0]) || 'ar_qa',
             rol: rol,
             rol_id: rol_id,
-            estado: window.normalizarEstadoDB(usuarioObj.estado),
+            estado: estadoSeguro, // 👈 Usamos la variable blindada
             pin_firma_hash: hashPin
           };
           if (usuarioObj.password) {
-            payload.password = hashPin; // Almacena el digest SHA-256 en lugar de texto plano
+            payload.password = hashPin; 
           }
 
           let targetId = window.esUUID(usuarioObj.id) ? usuarioObj.id : null;
+          
+          // 👇 BLINDAJE 2: Si no hay UUID, buscamos por correo, ignorando el error 401 del RLS si ocurre
           if (!targetId) {
-            const checkRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?email=eq.${encodeURIComponent(correo)}&select=id`, {
-              method: 'GET',
-              headers: HEADERS
-            });
-            if (checkRes.ok) {
-              const found = await checkRes.json();
-              if (found && found.length > 0) targetId = found[0].id;
+            try {
+              const checkRes = await fetch(`${SUPABASE_URL}/rest/v1/usuarios_gxp?email=eq.${encodeURIComponent(correo)}&select=id`, {
+                method: 'GET',
+                headers: HEADERS
+              });
+              // Si el RLS bloquea, no detenemos el flujo, solo avisamos
+              if (checkRes.status === 401) {
+                console.warn("RLS bloqueó la búsqueda por email, usando datos locales para el UUID.");
+              } else if (checkRes.ok) {
+                const found = await checkRes.json();
+                if (found && found.length > 0) targetId = found[0].id;
+              }
+            } catch (e) {
+              console.warn("Fallo de red buscando UUID por email:", e);
             }
           }
 
