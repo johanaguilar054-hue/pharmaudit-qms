@@ -5263,6 +5263,7 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
         document.getElementById('usrPasswordInput').value = '123'; 
         document.getElementById('usrEstadoSelect').value = 'Activo'; 
         window.poblarCheckboxesModalUsuario(['rol_viewer'], [window.cachedAreas[0] ? window.cachedAreas[0].id : '']); 
+        window.actualizarTextoBotonUsuario(); 
         window.toggleModal('modalUsuario', true); 
       };
   
@@ -5274,6 +5275,7 @@ if (elEqps) elEqps.innerText = (window.cachedEquipos || []).filter(e => (e.estad
         document.getElementById('usrPasswordInput').value = '';
         document.getElementById('usrPasswordInput').placeholder = 'Dejar vacío para mantener contraseña actual';
         document.getElementById('usrEstadoSelect').value = usr.estado;
+        window.actualizarTextoBotonUsuario();
         window.toggleModal('modalUsuario', true);
       };
   
