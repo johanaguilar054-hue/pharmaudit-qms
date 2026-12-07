@@ -3849,28 +3849,7 @@ window.upsertNCEnSupabase = async function(nc) {
         }
 
                // --- INICIO DE SESIÓN EXITOSO ---
-        
-        // 👇 PARCHE GxP: Normalizar roles (ej. 'QA_LEAD' -> 'rol_admin') para no romper el frontend 👇
-        const mapearRolInterno = (rolDb) => {
-            const r = String(rolDb).toLowerCase().trim();
-            if (r.includes('admin') || r.includes('qa_lead') || r.includes('sgc')) return 'rol_admin';
-            if (r.includes('autor') || r.includes('elaborador')) return 'rol_autor';
-            if (r.includes('revisor') || r.includes('tecnico')) return 'rol_revisor';
-            if (r.includes('aprobador')) return 'rol_aprobador';
-            if (r.includes('emisor') || r.includes('documentos')) return 'rol_emisor';
-            return 'rol_viewer';
-        };
-
-        if (usrData.rolesIds && Array.isArray(usrData.rolesIds)) {
-            // Mapeamos y eliminamos duplicados
-            usrData.rolesIds = [...new Set(usrData.rolesIds.map(mapearRolInterno))];
-        } else {
-            usrData.rolesIds = ['rol_viewer']; // Respaldo por seguridad
-        }
-        // 👆 FIN DEL PARCHE 👆
-
         window.activeGxpUser = usrData;
-        
         window.registrarAuditTrail(usrData.correo, 'LOGIN', 'Inicio de sesión exitoso (21 CFR Part 11).');
         
         // Guardado en segundo plano para no congelar la UI
