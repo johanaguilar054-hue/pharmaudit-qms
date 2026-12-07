@@ -2121,8 +2121,14 @@
         }
       };
 
-      window.insertarAuditTrailEnSupabase = async function(user, accion, detalle, meta = {}) {
+     window.insertarAuditTrailEnSupabase = async function(user, accion, detalle, meta = {}) {
         try {
+          // 👇 FILTRO DE SEGURIDAD GxP (Evita el spam de inicialización) 👇
+          if (detalle && (String(detalle).toLowerCase().includes('registro inicial de sistema') || String(detalle).toLowerCase().includes('sistema inicial'))) {
+              return; // Corta la ejecución aquí. No guarda en Supabase y elimina el ruido.
+          }
+          // 👆 FIN DEL FILTRO 👆
+
           const info = window.inferirTablaYAccionAudit(accion, detalle);
           const regUuid = window.esUUID(meta.registroId) ? meta.registroId : window.UUID_SISTEMA_GLOBAL;
 
